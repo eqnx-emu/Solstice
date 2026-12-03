@@ -1008,6 +1008,20 @@ TEST_F(ProcParse, OmitsNetworkTestAppWhenToolAbsent) {
   EXPECT_EQ(parsed->get_apps()[0].name, "Game");
 }
 
+TEST(VirtualDisplayTest, ClientChoiceWins) {
+  using enum config::video_t::virtual_display_e;
+  EXPECT_TRUE(virtual_display::should_use(disabled, "", true));
+  EXPECT_TRUE(virtual_display::should_use(always, "disabled", true));
+  EXPECT_FALSE(virtual_display::should_use(always, "", false));
+  EXPECT_FALSE(virtual_display::should_use(apps, "enabled", false));
+  EXPECT_TRUE(virtual_display::should_use(apps, "enabled", std::nullopt));
+
+  EXPECT_EQ(virtual_display::parse_client_choice("1"), std::optional {true});
+  EXPECT_EQ(virtual_display::parse_client_choice("0"), std::optional {false});
+  EXPECT_EQ(virtual_display::parse_client_choice(""), std::nullopt);
+  EXPECT_EQ(virtual_display::parse_client_choice("yes"), std::nullopt);
+}
+
 TEST(VirtualDisplayTest, ShouldUseVirtualDisplay) {
   using enum config::video_t::virtual_display_e;
   // The global "disabled" is a master switch that also ignores per-app "enabled".

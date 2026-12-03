@@ -229,6 +229,61 @@ TEST_F(VirtualDisplay, ResumeReusesDisplayAndAppliesNewMode) {
   EXPECT_EQ(applied[1].m_resolution, (display_device::Resolution {1920, 1080}));
 }
 
+TEST_F(VirtualDisplay, ResumeWithoutModeKeepsTheLastOne) {
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  auto docked {make_session(1920, 1080, 60)};
+  ASSERT_TRUE(virtual_display::begin(*docked, "", resume));
+
+  auto resumed {make_session(0, 0, 0)};
+  ASSERT_TRUE(virtual_display::begin(*resumed, "", resume));
+
+  EXPECT_TRUE(virtual_display::active());
+  const auto applied {settings->applied_configs()};
+  ASSERT_EQ(applied.size(), 3);
+  EXPECT_EQ(applied[2].m_resolution, (display_device::Resolution {1920, 1080}));
+  EXPECT_EQ(applied[2].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {60, 1}}));
+}
+
+TEST_F(VirtualDisplay, ResumeWithoutChoiceKeepsTheClientsDisplay) {
+  config::video.virtual_display = virtual_display_e::disabled;
+  auto session {make_session(1280, 720, 60)};
+  session->virtual_display = true;
+  ASSERT_TRUE(virtual_display::begin(*session, "disabled", launch));
+
+  auto resumed {make_session(1280, 720, 60)};
+  EXPECT_TRUE(virtual_display::begin(*resumed, "disabled", resume));
+  EXPECT_TRUE(virtual_display::active());
+  EXPECT_EQ(backend->creates.size(), 1);
+
+  auto declined {make_session(1280, 720, 60)};
+  declined->virtual_display = false;
+  EXPECT_FALSE(virtual_display::begin(*declined, "disabled", resume));
+  EXPECT_FALSE(virtual_display::active());
+}
+
+TEST_F(VirtualDisplay, ClientChoiceDoesNotOutliveTheApp) {
+  config::video.virtual_display = virtual_display_e::disabled;
+  auto session {make_session(1280, 720, 60)};
+  session->virtual_display = true;
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  virtual_display::end();
+
+  auto next {make_session(1280, 720, 60)};
+  EXPECT_FALSE(virtual_display::begin(*next, "", launch));
+}
+
+TEST_F(VirtualDisplay, ResumeDoesNotCreateADisplayForAGameOnThePhysicalOne) {
+  config::video.virtual_display = virtual_display_e::disabled;
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_FALSE(virtual_display::begin(*session, "", launch));
+
+  auto resumed {make_session(1280, 720, 60)};
+  resumed->virtual_display = true;
+  EXPECT_FALSE(virtual_display::begin(*resumed, "", resume));
+  EXPECT_TRUE(backend->creates.empty());
+}
+
 TEST_F(VirtualDisplay, EndRevertsBeforeRemoving) {
   auto session {make_session(1280, 720, 60)};
   ASSERT_TRUE(virtual_display::begin(*session, "", launch));

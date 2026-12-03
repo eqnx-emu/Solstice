@@ -8,6 +8,7 @@
 #include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -35,11 +36,21 @@ namespace virtual_display {
    * Otherwise an app that sets "enabled" always uses it and one that sets "disabled" never does,
    * and an app without an override uses it only when the global policy is `always`.
    *
+   * A choice made by the client wins over both, even over the global `disabled`.
+   *
    * @param global The global virtual display policy.
    * @param app_value The app's "virtual-display" value: "enabled", "disabled", or empty to follow the global policy.
+   * @param client_choice The client's choice, unset to follow the host configuration.
    * @return `true` when the session should use a virtual display.
    */
-  bool should_use(config::video_t::virtual_display_e global, std::string_view app_value);
+  bool should_use(config::video_t::virtual_display_e global, std::string_view app_value, std::optional<bool> client_choice = std::nullopt);
+
+  /**
+   * @brief Parse the `virtualDisplay` parameter of a launch or resume request.
+   * @param value The parameter value, empty when the client did not send it.
+   * @return `true` for "1", `false` for "0", otherwise nothing.
+   */
+  std::optional<bool> parse_client_choice(std::string_view value);
 
   /**
    * @brief Derive the stable identity of a paired client.
@@ -88,9 +99,13 @@ namespace virtual_display {
    * and recovers from a driver installed after Sunshine started and from a watchdog failure. An active display whose
    * driver connection was lost is torn down; a launch then creates a new one, a resume does not.
    *
+   * A resume that does not say whether it wants a virtual display keeps the choice of the last session that did since
+   * the launch, and one that does not send a mode (older clients) uses the last mode of the virtual display.
+   *
    * A teardown deferred by `end()` that is due but has not run yet runs first.
    *
-   * @param session The launch session. Its `enable_hdr` is cleared when the virtual display is used.
+   * @param session The launch session. Its `enable_hdr` is cleared when the virtual display is used, and its mode is
+   *                filled in when a resume has none.
    * @param app_value The app's "virtual-display" value.
    * @param start Whether this is a launch or a resume.
    * An active virtual display that the session no longer wants is torn down as in `end()` before returning `false`.
