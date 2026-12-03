@@ -843,7 +843,8 @@ namespace config {
     0,  // max_bitrate
     0,  // minimum_fps_target (0 = framerate)
     video_t::virtual_display_e::disabled,  // virtual_display
-    false  // virtual_display_secondary
+    false,  // virtual_display_secondary
+    false  // virtual_display_double_refresh_rate
   };
 
   /**
@@ -1760,6 +1761,7 @@ namespace config {
     string_f(vars, "output_name", video.output_name);
     generic_f(vars, "virtual_display", video.virtual_display, vd::virtual_display_from_view);
     bool_f(vars, "virtual_display_secondary", video.virtual_display_secondary);
+    bool_f(vars, "virtual_display_double_refresh_rate", video.virtual_display_double_refresh_rate);
 
     generic_f(vars, "dd_configuration_option", video.dd.configuration_option, dd::config_option_from_view);
     generic_f(vars, "dd_resolution_option", video.dd.resolution_option, dd::resolution_option_from_view);

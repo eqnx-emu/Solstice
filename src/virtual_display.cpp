@@ -3,6 +3,7 @@
  * @brief Definitions for the virtual display session lifecycle.
  */
 // standard includes
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 // local includes
 #include "display_device.h"
@@ -72,6 +74,7 @@ namespace virtual_display {
       bool active {false};  ///< True while a virtual display is in use.
       guid_t guid {};  ///< Identifier of the active virtual display.
       mode_t mode {};  ///< Mode the active virtual display was created with.
+      std::vector<std::pair<mode_t, mode_t>> refused_modes;  ///< Doubled modes that could not be applied, after the mode their display was created with.
       std::string original_output_name;  ///< `config::video.output_name` before the virtual display took over.
       bool launched_with_display {false};  ///< True when the running app was launched on a virtual display.
       int sessions {0};  ///< Stream sessions whose capture threads may be running.
@@ -245,13 +248,23 @@ namespace virtual_display {
     }
 
     /**
+     * @brief Get the refresh rate the virtual display should run at.
+     * @param session The launch session.
+     * @return The frame rate requested by the client, doubled with `config::video.virtual_display_double_refresh_rate`.
+     */
+    int target_refresh_rate(const rtsp_stream::launch_session_t &session) {
+      return config::video.virtual_display_double_refresh_rate ? session.fps * 2 : session.fps;
+    }
+
+    /**
      * @brief Apply the display configuration for the active virtual display and report whether it worked.
      *
      * By default the virtual display must become primary, so `disabled`, `verify_only` and `ensure_active` are
      * upgraded to `ensure_primary`. With `config::video.virtual_display_secondary`, `ensure_active` is used instead,
      * whatever the configured option: the desktop is extended to the virtual display, and the physical displays and
      * the primary display are left as they are. Resolution and refresh rate always follow the client's request, and
-     * HDR is requested off.
+     * HDR is requested off. With `config::video.virtual_display_double_refresh_rate`, twice the requested refresh rate
+     * is tried first.
      *
      * @param session The launch session. `enable_sops` is set only for the duration of the call, `enable_hdr` is
      *                cleared when the configuration was applied and left unchanged otherwise.
@@ -287,11 +300,28 @@ namespace virtual_display {
       const auto enable_hdr {std::exchange(session.enable_hdr, false)};
       // Accepted trade-off: this runs on the single nvhttp HTTPS thread and blocks every other HTTPS request until the
       // apply succeeds (one mode set) or the retry window ends (about 3 s plus the last attempt, then revert and
-      // remove). Knowing the result is what lets begin() fall back to the physical display. Speed tests are refused
-      // while configuring() is true, so that a test does not measure this stall.
+      // remove; twice that the first time a doubled refresh rate is refused). Knowing the result is what lets begin() fall
+      // back to the physical display. Speed tests are refused while configuring() is true, so that a test does not
+      // measure this stall.
+      const mode_t target {static_cast<uint32_t>(session.width), static_cast<uint32_t>(session.height), static_cast<uint32_t>(target_refresh_rate(session))};
+      const std::pair attempt {STATE.mode, target};
+      const bool try_doubled {target_refresh_rate(session) != session.fps && std::ranges::find(STATE.refused_modes, attempt) == STATE.refused_modes.end()};
+      if (try_doubled) {
+        auto doubled_config {video_config};
+        doubled_config.dd.refresh_rate_option = config::video_t::dd_t::refresh_rate_option_e::manual;
+        doubled_config.dd.manual_refresh_rate = std::to_string(target.fps);
+        if (display_device::configure_display_now(doubled_config, session, STATE.apply_window)) {
+          return true;
+        }
+        BOOST_LOG(warning) << "Could not run the virtual display at "sv << target.fps << " Hz, trying "sv << session.fps << " Hz."sv;
+      }
       if (!display_device::configure_display_now(video_config, session, STATE.apply_window)) {
         session.enable_hdr = enable_hdr;
         return false;
+      }
+      if (try_doubled) {
+        // Only the doubled mode was refused, so do not wait for it again.
+        STATE.refused_modes.push_back(attempt);
       }
       return true;
     }
@@ -588,7 +618,7 @@ namespace virtual_display {
     }
 
     if (STATE.active) {
-      BOOST_LOG(info) << "Reusing virtual display with mode "sv << session.width << 'x' << session.height << '@' << session.fps;
+      BOOST_LOG(info) << "Reusing virtual display with mode "sv << session.width << 'x' << session.height << '@' << target_refresh_rate(session);
       if (!configure_virtual_display_unlocked(session)) {
         BOOST_LOG(warning) << "Could not configure the virtual display, removing it and streaming from the physical display."sv;
         end_unlocked();
@@ -611,7 +641,7 @@ namespace virtual_display {
       return false;
     }
 
-    const mode_t mode {static_cast<uint32_t>(session.width), static_cast<uint32_t>(session.height), static_cast<uint32_t>(session.fps)};
+    const mode_t mode {static_cast<uint32_t>(session.width), static_cast<uint32_t>(session.height), static_cast<uint32_t>(target_refresh_rate(session))};
     const auto guid {client_guid(client_identity(session))};
     // A monitor with this identifier may survive a crash (see recover_unlocked); creating it again would fail.
     STATE.backend->remove(guid);
@@ -705,6 +735,7 @@ namespace virtual_display {
     STATE.active = false;
     STATE.guid = {};
     STATE.mode = {};
+    STATE.refused_modes.clear();
     STATE.original_output_name.clear();
     STATE.launched_with_display = false;
     STATE.sessions = 0;
