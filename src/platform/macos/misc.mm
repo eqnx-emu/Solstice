@@ -869,6 +869,10 @@ namespace platf {
     return std::make_unique<qos_t>(sockfd, reset_options);
   }
 
+  std::string get_user_picture() {
+    return {};
+  }
+
   std::string get_host_name() {
     try {
       return boost::asio::ip::host_name();

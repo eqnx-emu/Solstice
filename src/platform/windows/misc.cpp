@@ -1904,6 +1904,39 @@ namespace platf {
     return true;
   }
 
+  std::string get_user_picture() {
+    HANDLE token = nullptr;
+    if (is_running_as_system()) {
+      token = retrieve_users_token(false);
+    } else {
+      OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token);
+    }
+    if (!token) {
+      return {};
+    }
+    auto close_token = util::fail_guard([token]() {
+      CloseHandle(token);
+    });
+
+    alignas(TOKEN_USER) std::array<std::byte, sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE> user;
+    DWORD size = user.size();
+    LPWSTR sid = nullptr;
+    if (!GetTokenInformation(token, TokenUser, user.data(), size, &size) || !ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER *>(user.data())->User.Sid, &sid)) {
+      return {};
+    }
+    const auto key = LR"(SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\)"s + sid;
+    LocalFree(sid);
+
+    for (const auto *value : {L"Image448", L"Image424", L"Image240", L"Image208", L"Image192", L"Image96"}) {
+      std::array<wchar_t, MAX_PATH> path;
+      size = sizeof(path);
+      if (RegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value, RRF_RT_REG_SZ, nullptr, path.data(), &size) == ERROR_SUCCESS) {
+        return utf_utils::to_utf8(std::wstring {path.data()});
+      }
+    }
+    return {};
+  }
+
   std::string resolve_render_device() {
     return {};
   }

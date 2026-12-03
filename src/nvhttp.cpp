@@ -1943,6 +1943,26 @@ namespace nvhttp {
     response->close_connection_after_response = true;
   }
 
+  /**
+   * @brief Return the account picture of the user signed in at the host.
+   * @details Only reachable by paired clients. The answer is 404 when there is no picture.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void solstice_user_picture(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+    response->close_connection_after_response = true;
+
+    const auto picture = platf::get_user_picture();
+    std::ifstream in(std::filesystem::path(std::u8string(picture.begin(), picture.end())), std::ios::binary);
+    if (!in) {
+      response->write(SimpleWeb::StatusCode::client_error_not_found);
+      return;
+    }
+    response->write(SimpleWeb::StatusCode::success_ok, in, SimpleWeb::CaseInsensitiveMultimap {{"Content-Type", proc::image_content_type(picture)}});
+  }
+
   void setup(const std::string &pkey, const std::string &cert) {
     conf_intern.pkey = pkey;
     conf_intern.servercert = cert;
@@ -2060,6 +2080,7 @@ namespace nvhttp {
     https_server.resource["^/cancel$"]["GET"] = cancel;
     https_server.resource["^/solstice/ping$"]["GET"] = solstice_ping;
     https_server.resource["^/solstice/steam-import$"]["GET"] = solstice_steam_import;
+    https_server.resource["^/solstice/user-picture$"]["GET"] = solstice_user_picture;
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
     };
