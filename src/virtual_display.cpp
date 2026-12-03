@@ -72,8 +72,8 @@ namespace virtual_display {
       bool active {false};  ///< True while a virtual display is in use.
       guid_t guid {};  ///< Identifier of the active virtual display.
       mode_t mode {};  ///< Mode the active virtual display was created with.
-      mode_t last_mode {};  ///< Last mode applied to a virtual display.
-      std::optional<bool> client_choice;  ///< Client's choice for the running app, see `launch_session_t::virtual_display`.
+      mode_t last_mode {};  ///< Last mode a client asked a virtual display for.
+      std::optional<bool> client_choice;  ///< Client's choice when it launched the running app, see `launch_session_t::virtual_display`.
       std::string original_output_name;  ///< `config::video.output_name` before the virtual display took over.
       bool launched_with_display {false};  ///< True when the running app was launched on a virtual display.
       int sessions {0};  ///< Stream sessions whose capture threads may be running.
@@ -263,6 +263,7 @@ namespace virtual_display {
     bool configure_virtual_display_unlocked(rtsp_stream::launch_session_t &session) {
       using config_option_e = config::video_t::dd_t::config_option_e;
 
+      STATE.last_mode = {static_cast<uint32_t>(session.width), static_cast<uint32_t>(session.height), static_cast<uint32_t>(session.fps)};
       auto video_config {config::video};
       if (video_config.virtual_display_secondary) {
         // Extend the desktop: every physical display stays active and the current primary display stays primary.
@@ -295,7 +296,6 @@ namespace virtual_display {
         session.enable_hdr = enable_hdr;
         return false;
       }
-      STATE.last_mode = {static_cast<uint32_t>(session.width), static_cast<uint32_t>(session.height), static_cast<uint32_t>(session.fps)};
       return true;
     }
 
@@ -584,10 +584,9 @@ namespace virtual_display {
       end_unlocked();
     }
 
-    if (start == start_e::launch || session.virtual_display) {
+    if (start == start_e::launch) {
       STATE.client_choice = session.virtual_display;
-    }
-    if (start == start_e::resume && (session.width <= 0 || session.height <= 0 || session.fps <= 0) && STATE.last_mode.width != 0) {
+    } else if ((STATE.active || STATE.launched_with_display) && (session.width <= 0 || session.height <= 0 || session.fps <= 0)) {
       session.width = static_cast<int>(STATE.last_mode.width);
       session.height = static_cast<int>(STATE.last_mode.height);
       session.fps = static_cast<int>(STATE.last_mode.fps);

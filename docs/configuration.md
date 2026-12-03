@@ -1175,7 +1175,7 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             (`enabled` or `disabled`). With `disabled`, the per-app option is ignored.
             <br>
             <br>
-            A client that asks for a virtual display, or for none, overrides this setting and the per-app option.
+            A client that asks for a virtual display, or for none, when it launches an app overrides this setting and the per-app option.
             @note{Applies to Windows only.}
         </td>
     </tr>

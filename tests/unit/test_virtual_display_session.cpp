@@ -245,7 +245,7 @@ TEST_F(VirtualDisplay, ResumeWithoutModeKeepsTheLastOne) {
   EXPECT_EQ(applied[2].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {60, 1}}));
 }
 
-TEST_F(VirtualDisplay, ResumeWithoutChoiceKeepsTheClientsDisplay) {
+TEST_F(VirtualDisplay, ResumeKeepsTheChoiceMadeAtLaunch) {
   config::video.virtual_display = virtual_display_e::disabled;
   auto session {make_session(1280, 720, 60)};
   session->virtual_display = true;
@@ -258,8 +258,22 @@ TEST_F(VirtualDisplay, ResumeWithoutChoiceKeepsTheClientsDisplay) {
 
   auto declined {make_session(1280, 720, 60)};
   declined->virtual_display = false;
-  EXPECT_FALSE(virtual_display::begin(*declined, "disabled", resume));
-  EXPECT_FALSE(virtual_display::active());
+  EXPECT_TRUE(virtual_display::begin(*declined, "disabled", resume));
+  EXPECT_TRUE(virtual_display::active());
+}
+
+TEST_F(VirtualDisplay, ResumeOnThePhysicalDisplayDoesNotInheritAVirtualMode) {
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  virtual_display::end();
+  auto next {make_session(1280, 720, 60)};
+  next->virtual_display = false;
+  ASSERT_FALSE(virtual_display::begin(*next, "", launch));
+
+  auto resumed {make_session(0, 0, 0)};
+  EXPECT_FALSE(virtual_display::begin(*resumed, "", resume));
+  EXPECT_EQ(resumed->width, 0);
+  EXPECT_EQ(resumed->fps, 0);
 }
 
 TEST_F(VirtualDisplay, ClientChoiceDoesNotOutliveTheApp) {

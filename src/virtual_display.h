@@ -46,7 +46,7 @@ namespace virtual_display {
   bool should_use(config::video_t::virtual_display_e global, std::string_view app_value, std::optional<bool> client_choice = std::nullopt);
 
   /**
-   * @brief Parse the `virtualDisplay` parameter of a launch or resume request.
+   * @brief Parse the `virtualDisplay` parameter of a launch request.
    * @param value The parameter value, empty when the client did not send it.
    * @return `true` for "1", `false` for "0", otherwise nothing.
    */
@@ -99,8 +99,8 @@ namespace virtual_display {
    * and recovers from a driver installed after Sunshine started and from a watchdog failure. An active display whose
    * driver connection was lost is torn down; a launch then creates a new one, a resume does not.
    *
-   * A resume that does not say whether it wants a virtual display keeps the choice of the last session that did since
-   * the launch, and one that does not send a mode (older clients) uses the last mode of the virtual display.
+   * The client chooses the virtual display at launch; a resume keeps that choice. A resume without a mode (older
+   * clients) uses the last mode of the virtual display the app was launched on.
    *
    * A teardown deferred by `end()` that is due but has not run yet runs first.
    *
