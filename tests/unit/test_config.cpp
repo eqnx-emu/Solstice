@@ -295,6 +295,21 @@ TEST_F(ConfigPersistenceTest, ParsesVirtualDisplaySecondaryOption) {
 }
 
 /**
+ * @brief Verify the doubled virtual display refresh rate option is parsed as a boolean.
+ */
+TEST_F(ConfigPersistenceTest, ParsesVirtualDisplayDoubleRefreshRateOption) {
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("virtual_display_double_refresh_rate = enabled\n");
+  EXPECT_TRUE(config::video.virtual_display_double_refresh_rate);
+
+  config::apply_config_for_test("virtual_display_double_refresh_rate = disabled\n");
+  EXPECT_FALSE(config::video.virtual_display_double_refresh_rate);
+}
+
+/**
  * @brief Verify mixed-case boolean values update configuration correctly.
  */
 TEST_F(ConfigPersistenceTest, ParsesBooleanOptionsCaseInsensitively) {

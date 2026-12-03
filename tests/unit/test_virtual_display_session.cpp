@@ -229,6 +229,137 @@ TEST_F(VirtualDisplay, ResumeReusesDisplayAndAppliesNewMode) {
   EXPECT_EQ(applied[1].m_resolution, (display_device::Resolution {1920, 1080}));
 }
 
+TEST_F(VirtualDisplay, DoublesOnlyTheDisplayRefreshRate) {
+  config::video.virtual_display_double_refresh_rate = true;
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+
+  ASSERT_EQ(backend->creates.size(), 1);
+  EXPECT_EQ(backend->creates[0].mode.fps, 120);
+  EXPECT_EQ(session->fps, 60);
+  EXPECT_FALSE(session->enable_hdr);
+
+  auto resumed {make_session(1920, 1080, 30)};
+  ASSERT_TRUE(virtual_display::begin(*resumed, "", resume));
+
+  const auto applied {settings->applied_configs()};
+  ASSERT_EQ(applied.size(), 2);
+  EXPECT_EQ(applied[0].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {120, 1}}));
+  EXPECT_EQ(applied[1].m_resolution, (display_device::Resolution {1920, 1080}));
+  EXPECT_EQ(applied[1].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {60, 1}}));
+}
+
+TEST_F(VirtualDisplay, FallsBackToTheStreamFrameRateWhenDoublingFails) {
+  config::video.virtual_display_double_refresh_rate = true;
+  virtual_display::test_set_apply_window(0ms);
+  settings->fail_applies(1);
+  auto session {make_session(1280, 720, 60)};
+
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+
+  EXPECT_TRUE(virtual_display::active());
+  const auto applied {settings->applied_configs()};
+  ASSERT_EQ(applied.size(), 2);
+  EXPECT_EQ(applied[0].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {120, 1}}));
+  EXPECT_EQ(applied[1].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {60, 1}}));
+
+  // The refused mode is not tried again.
+  auto resumed {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*resumed, "", resume));
+  const auto reapplied {settings->applied_configs()};
+  ASSERT_EQ(reapplied.size(), 3);
+  EXPECT_EQ(reapplied[2].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {60, 1}}));
+}
+
+TEST_F(VirtualDisplay, ResumeWithoutModeKeepsTheLastOne) {
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  auto docked {make_session(1920, 1080, 60)};
+  ASSERT_TRUE(virtual_display::begin(*docked, "", resume));
+
+  auto resumed {make_session(0, 0, 0)};
+  ASSERT_TRUE(virtual_display::begin(*resumed, "", resume));
+
+  EXPECT_TRUE(virtual_display::active());
+  const auto applied {settings->applied_configs()};
+  ASSERT_EQ(applied.size(), 3);
+  EXPECT_EQ(applied[2].m_resolution, (display_device::Resolution {1920, 1080}));
+  EXPECT_EQ(applied[2].m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {60, 1}}));
+}
+
+TEST_F(VirtualDisplay, ResumeWithoutModeDoesNotDoubleTheStreamFrameRate) {
+  config::video.virtual_display_double_refresh_rate = true;
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+
+  for (int i {0}; i < 2; ++i) {
+    auto resumed {make_session(0, 0, 0)};
+    ASSERT_TRUE(virtual_display::begin(*resumed, "", resume));
+    EXPECT_EQ(resumed->width, 1280);
+    EXPECT_EQ(resumed->height, 720);
+    EXPECT_EQ(resumed->fps, 60);
+  }
+
+  const auto applied {settings->applied_configs()};
+  ASSERT_EQ(applied.size(), 3);
+  for (const auto &config : applied) {
+    EXPECT_EQ(config.m_refresh_rate, (display_device::FloatingPoint {display_device::Rational {120, 1}}));
+  }
+}
+
+TEST_F(VirtualDisplay, ResumeKeepsTheChoiceMadeAtLaunch) {
+  config::video.virtual_display = virtual_display_e::disabled;
+  auto session {make_session(1280, 720, 60)};
+  session->virtual_display = true;
+  ASSERT_TRUE(virtual_display::begin(*session, "disabled", launch));
+
+  auto resumed {make_session(1280, 720, 60)};
+  EXPECT_TRUE(virtual_display::begin(*resumed, "disabled", resume));
+  EXPECT_TRUE(virtual_display::active());
+  EXPECT_EQ(backend->creates.size(), 1);
+
+  auto declined {make_session(1280, 720, 60)};
+  declined->virtual_display = false;
+  EXPECT_TRUE(virtual_display::begin(*declined, "disabled", resume));
+  EXPECT_TRUE(virtual_display::active());
+}
+
+TEST_F(VirtualDisplay, ResumeOnThePhysicalDisplayDoesNotInheritAVirtualMode) {
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  virtual_display::end();
+  auto next {make_session(1280, 720, 60)};
+  next->virtual_display = false;
+  ASSERT_FALSE(virtual_display::begin(*next, "", launch));
+
+  auto resumed {make_session(0, 0, 0)};
+  EXPECT_FALSE(virtual_display::begin(*resumed, "", resume));
+  EXPECT_EQ(resumed->width, 0);
+  EXPECT_EQ(resumed->fps, 0);
+}
+
+TEST_F(VirtualDisplay, ClientChoiceDoesNotOutliveTheApp) {
+  config::video.virtual_display = virtual_display_e::disabled;
+  auto session {make_session(1280, 720, 60)};
+  session->virtual_display = true;
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  virtual_display::end();
+
+  auto next {make_session(1280, 720, 60)};
+  EXPECT_FALSE(virtual_display::begin(*next, "", launch));
+}
+
+TEST_F(VirtualDisplay, ResumeDoesNotCreateADisplayForAGameOnThePhysicalOne) {
+  config::video.virtual_display = virtual_display_e::disabled;
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_FALSE(virtual_display::begin(*session, "", launch));
+
+  auto resumed {make_session(1280, 720, 60)};
+  resumed->virtual_display = true;
+  EXPECT_FALSE(virtual_display::begin(*resumed, "", resume));
+  EXPECT_TRUE(backend->creates.empty());
+}
+
 TEST_F(VirtualDisplay, EndRevertsBeforeRemoving) {
   auto session {make_session(1280, 720, 60)};
   ASSERT_TRUE(virtual_display::begin(*session, "", launch));
@@ -502,6 +633,23 @@ TEST_F(VirtualDisplay, InitCleansUpDisplayLeftByCrash) {
   EXPECT_FALSE(std::filesystem::exists(state_file));
   EXPECT_FALSE(virtual_display::active());
   EXPECT_EQ(config::video.output_name, physical_device_id);
+}
+
+TEST_F(VirtualDisplay, InitRecreatesDisplayWithTheDoubledRefreshRate) {
+  virtual_display::test_init(std::make_unique<virtual_display_test::fake_backend_t>(log, virtual_display::driver_status_e::ok, std::string {virtual_gdi_name}), state_file);
+  config::video.virtual_display_double_refresh_rate = true;
+  auto session {make_session(1280, 720, 60)};
+  ASSERT_TRUE(virtual_display::begin(*session, "", launch));
+  virtual_display::test_install_backend(nullptr);
+  config::video.output_name = physical_device_id;
+  config::video.virtual_display_double_refresh_rate = false;
+
+  auto restarted {std::make_unique<virtual_display_test::fake_backend_t>(log, virtual_display::driver_status_e::ok, std::string {virtual_gdi_name})};
+  const auto *fake {restarted.get()};
+  virtual_display::test_init(std::move(restarted), state_file);
+
+  ASSERT_EQ(fake->creates.size(), 1);
+  EXPECT_EQ(fake->creates[0].mode.fps, 120);
 }
 
 TEST_F(VirtualDisplay, InitKeepsCrashRecordWhileDriverUnavailable) {

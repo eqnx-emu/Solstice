@@ -26,5 +26,10 @@ const config = ref(props.config)
       v-model="config.virtual_display_secondary"
       default="false"
     ></Checkbox>
+    <Checkbox id="virtual_display_double_refresh_rate"
+      locale-prefix="config"
+      v-model="config.virtual_display_double_refresh_rate"
+      default="false"
+    ></Checkbox>
   </div>
 </template>

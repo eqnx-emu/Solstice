@@ -19,6 +19,12 @@ namespace virtual_display {
     uint32_t width;  ///< Width in pixels.
     uint32_t height;  ///< Height in pixels.
     uint32_t fps;  ///< Refresh rate in frames per second (or millihertz when >= 1000).
+
+    /**
+     * @brief Compare two modes.
+     * @return True when both modes are the same.
+     */
+    bool operator==(const mode_t &) const = default;
   };
 
   /**

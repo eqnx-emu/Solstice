@@ -1173,6 +1173,9 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
             <br>
             With `apps` or `always`, each app can override this setting with its own `virtual-display` option
             (`enabled` or `disabled`). With `disabled`, the per-app option is ignored.
+            <br>
+            <br>
+            A client that asks for a virtual display, or for none, when it launches an app overrides this setting and the per-app option.
             @note{Applies to Windows only.}
         </td>
     </tr>
@@ -1232,6 +1235,36 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Example</td>
         <td colspan="2">@code{}
             virtual_display_secondary = enabled
+            @endcode</td>
+    </tr>
+</table>
+
+### virtual_display_double_refresh_rate
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Run the [virtual display](#virtual_display) at twice the frame rate requested by the client, for example
+            120 Hz for a 60 FPS stream. The stream, the encoder and [nvenc_frame_limiter](#nvenc_frame_limiter) keep the
+            requested frame rate. This can fix stutter in games capped to the refresh rate of the virtual display.
+            <br>
+            <br>
+            If the doubled refresh rate cannot be applied, the requested frame rate is used. Display mode remapping
+            rules that match the frame rate are ignored at the doubled refresh rate.
+            @note{Applies to Windows only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            virtual_display_double_refresh_rate = enabled
             @endcode</td>
     </tr>
 </table>

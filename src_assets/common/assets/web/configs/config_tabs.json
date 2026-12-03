@@ -47,6 +47,7 @@
       "output_name": "",
       "virtual_display": "disabled",
       "virtual_display_secondary": "disabled",
+      "virtual_display_double_refresh_rate": "disabled",
       "dd_configuration_option": "disabled",
       "dd_resolution_option": "auto",
       "dd_manual_resolution": "",
