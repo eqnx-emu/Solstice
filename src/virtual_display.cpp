@@ -75,6 +75,8 @@ namespace virtual_display {
       guid_t guid {};  ///< Identifier of the active virtual display.
       mode_t mode {};  ///< Mode the active virtual display was created with.
       std::vector<std::pair<mode_t, mode_t>> refused_modes;  ///< Doubled modes that could not be applied, after the mode their display was created with.
+      mode_t last_mode {};  ///< Last mode a client asked a virtual display for.
+      std::optional<bool> client_choice;  ///< Client's choice when it launched the running app, see `launch_session_t::virtual_display`.
       std::string original_output_name;  ///< `config::video.output_name` before the virtual display took over.
       bool launched_with_display {false};  ///< True when the running app was launched on a virtual display.
       int sessions {0};  ///< Stream sessions whose capture threads may be running.
@@ -274,6 +276,7 @@ namespace virtual_display {
     bool configure_virtual_display_unlocked(rtsp_stream::launch_session_t &session) {
       using config_option_e = config::video_t::dd_t::config_option_e;
 
+      STATE.last_mode = {static_cast<uint32_t>(session.width), static_cast<uint32_t>(session.height), static_cast<uint32_t>(session.fps)};
       auto video_config {config::video};
       if (video_config.virtual_display_secondary) {
         // Extend the desktop: every physical display stays active and the current primary display stays primary.
@@ -556,7 +559,10 @@ namespace virtual_display {
     }
   }  // namespace
 
-  bool should_use(config::video_t::virtual_display_e global, std::string_view app_value) {
+  bool should_use(config::video_t::virtual_display_e global, std::string_view app_value, const std::optional<bool> client_choice) {
+    if (client_choice) {
+      return *client_choice;
+    }
     if (global == config::video_t::virtual_display_e::disabled) {
       return false;
     }
@@ -567,6 +573,16 @@ namespace virtual_display {
       return false;
     }
     return global == config::video_t::virtual_display_e::always;
+  }
+
+  std::optional<bool> parse_client_choice(const std::string_view value) {
+    if (value == "1"sv) {
+      return true;
+    }
+    if (value == "0"sv) {
+      return false;
+    }
+    return std::nullopt;
   }
 
   std::string client_identity(const rtsp_stream::launch_session_t &session) {
@@ -598,7 +614,15 @@ namespace virtual_display {
       end_unlocked();
     }
 
-    if (!should_use(config::video.virtual_display, app_value)) {
+    if (start == start_e::launch) {
+      STATE.client_choice = session.virtual_display;
+    } else if ((STATE.active || STATE.launched_with_display) && (session.width <= 0 || session.height <= 0 || session.fps <= 0)) {
+      session.width = static_cast<int>(STATE.last_mode.width);
+      session.height = static_cast<int>(STATE.last_mode.height);
+      session.fps = static_cast<int>(STATE.last_mode.fps);
+    }
+
+    if (!should_use(config::video.virtual_display, app_value, STATE.client_choice)) {
       // A display left over from a session that wanted one must not be targeted by the physical display path.
       end_unlocked();
       STATE.launched_with_display = false;
@@ -736,6 +760,8 @@ namespace virtual_display {
     STATE.guid = {};
     STATE.mode = {};
     STATE.refused_modes.clear();
+    STATE.last_mode = {};
+    STATE.client_choice.reset();
     STATE.original_output_name.clear();
     STATE.launched_with_display = false;
     STATE.sessions = 0;
