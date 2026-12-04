@@ -8,75 +8,39 @@
       </div>
     </header>
 
-    <!-- Search Bar with Autocomplete -->
-    <div class="toolbar mb-3 d-flex flex-wrap align-items-center gap-3">
-      <div class="input-group config-search">
-        <label for="config-search" class="visually-hidden">{{ $t('config.search_options') }}</label>
-        <span class="input-group-text">
-          <search :size="18" class="icon"></search>
-        </span>
-        <input
-          id="config-search"
-          type="text"
-          class="form-control"
-          v-model="searchQuery"
-          :placeholder="$t('config.search_options')"
-          @input="handleSearch"
-          list="config-options"
-        />
+    <div class="config-search">
+      <label for="config-search" class="visually-hidden">{{ $t('config.search_options') }}</label>
+      <input id="config-search" type="search" class="form-control" v-model="searchQuery" autocomplete="off"
+             :placeholder="$t('config.search_options')" @keydown.esc="searchQuery = ''"
+             @keydown.enter="searchResults[0] && show(searchResults[0])"/>
+      <div class="found" v-if="searchQuery" role="status">
+        <p v-if="!searchResults.length">{{ $t('config.search_empty', { query: searchQuery }) }}</p>
+        <button v-for="option in searchResults" :key="option.key" type="button" @click="show(option)">
+          {{ option.label }}<small>{{ option.tab }}</small>
+        </button>
       </div>
-      <datalist id="config-options">
-        <option v-for="option in allConfigOptions" :key="option.key" :value="option.label">
-          {{ option.tab }} - {{ option.label }}
-        </option>
-      </datalist>
-      <span v-if="searchQuery && searchResults.length === 0" class="text-muted small flex-shrink-0">
-        No results found for "{{ searchQuery }}"
-      </span>
-      <span v-else-if="searchQuery" class="text-muted small flex-shrink-0">
-        Found {{ searchResults.length }} result(s)
-      </span>
     </div>
 
     <div class="form" v-if="config">
       <div class="config-layout">
         <!-- Sidebar navigation -->
         <nav class="config-nav">
-          <ul class="nav config-nav-list">
-            <li class="nav-item" v-for="tab in generalTabs" :key="tab.id">
-              <button type="button" class="nav-link" :class="{'active': tab.id === currentTab}"
-                @click="currentTab = tab.id">
-                <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
-                <span class="flex-grow-1">{{ $t(tab.nameKey) }}</span>
-                <span class="sx-tag" v-if="changedCount(tab)">{{ $t('config.changed_count', { count: changedCount(tab) }) }}</span>
-              </button>
-            </li>
-          </ul>
-          <template v-if="encoderTabs.length">
-            <div class="config-nav-heading">{{ $t('config.encoders') }}</div>
-            <ul class="nav config-nav-list">
-              <li class="nav-item" v-for="tab in encoderTabs" :key="tab.id">
-                <button type="button" class="nav-link" :class="{'active': tab.id === currentTab}"
-                  @click="currentTab = tab.id">
-                  <component :is="getTabIcon(tab.id)" :size="18" class="icon"></component>
-                  <span class="flex-grow-1">{{ $t(tab.nameKey) }}</span>
+          <template v-for="group in groups" :key="group.name">
+            <div class="config-nav-heading">{{ group.name }}</div>
+            <ul class="config-nav-list">
+              <li v-for="tab in group.tabs" :key="tab.id">
+                <button type="button" class="nav-link" :class="{ active: tab.id === currentTab }"
+                        :aria-current="tab.id === currentTab || null" @click="currentTab = tab.id">
+                  <span>{{ $t(tab.nameKey) }}</span>
                   <span class="sx-tag" v-if="changedCount(tab)">{{ $t('config.changed_count', { count: changedCount(tab) }) }}</span>
                 </button>
               </li>
             </ul>
           </template>
-
         </nav>
 
         <!-- Tab content -->
         <div class="config-content">
-          <div class="alert alert-success mb-4" v-if="saved && !restarted">
-            <b>{{ $t('_common.success') }}</b> {{ $t('config.apply_note') }}
-          </div>
-          <div class="alert alert-success mb-4" v-if="restarted">
-            <b>{{ $t('_common.success') }}</b> {{ $t('config.restart_note') }}
-          </div>
-
       <!-- General Tab -->
       <general
         v-if="currentTab === 'general'"
@@ -128,28 +92,31 @@
         </div>
       </div>
 
-      <div class="sx-sticky-bar mt-4">
-        <p>
-          <strong v-if="dirty">{{ $t('config.unsaved_changes') }}</strong>
-          <strong v-else-if="saved && !restarted">{{ $t('config.saved_not_applied') }}</strong>
-          <strong v-else>{{ $t('config.no_unsaved_changes') }}</strong>
-          <span class="sx-hint ms-1">{{ $t('config.apply_note') }}</span>
-        </p>
-        <button class="btn btn-sx" @click="save" :disabled="!dirty">
-          {{ $t('_common.save') }}
-        </button>
-        <button class="btn btn-primary" @click="apply" :disabled="!dirty && !(saved && !restarted)">
-          {{ $t('config.save_and_apply') }}
-        </button>
-      </div>
     </div>
 
   </main>
+      <footer class="floor floor-stick" v-if="config && (dirty || saved)">
+        <p role="status">
+          <strong v-if="saving">{{ $t('config.saving') }}</strong>
+          <strong v-else-if="error">{{ $t('config.save_failed', { error }) }}
+            <button v-if="wrongOption" class="btn btn-link" type="button" @click="show(wrongOption)">{{ $t('config.show_option') }}</button>
+          </strong>
+          <strong v-else-if="dirty">{{ $t('config.unsaved_changes') }}</strong>
+          <strong v-else-if="restarted">{{ $t('config.restart_note') }}</strong>
+          <strong v-else>{{ $t('config.saved_not_applied') }}</strong>
+          <span class="floor-note" v-if="!restarted || dirty">{{ $t('config.apply_note') }}</span>
+        </p>
+        <template v-if="!restarted || dirty">
+          <button class="btn" type="button" @click="save" :disabled="saving || !dirty">{{ $t('_common.save') }}</button>
+          <button class="btn btn-primary" type="button" @click="apply" :disabled="saving">{{ $t('config.save_and_apply') }}</button>
+        </template>
+      </footer>
 </template>
 
 <script>
   import { computed, toRaw } from 'vue'
   import Navbar from './Navbar.vue'
+  import { slide } from './look'
   import { apiFetch } from './fetch_utils'
   import configTabs from './configs/config_tabs.json'
   import General from './configs/tabs/General.vue'
@@ -159,19 +126,6 @@
   import Advanced from './configs/tabs/Advanced.vue'
   import AudioVideo from './configs/tabs/AudioVideo.vue'
   import ContainerEncoders from './configs/tabs/ContainerEncoders.vue'
-  import {
-    Check,
-    Cpu,
-    FileCog,
-    Gamepad2,
-    Gpu,
-    Network as NetworkIcon,
-    Save,
-    Search,
-    Settings,
-    Sliders,
-    Volume2,
-  } from '@lucide/vue'
 
   const ENCODER_TAB_IDS = new Set(["nv", "amd", "qsv", "vaapi", "vt", "vulkan", "sw"]);
 
@@ -211,23 +165,13 @@
       // They will be accessible via audio-video, container-encoders only.
       AudioVideo,
       ContainerEncoders,
-      // icons
-      Cpu,
-      Check,
-      FileCog,
-      Gamepad2,
-      Gpu,
-      NetworkIcon,
-      Save,
-      Search,
-      Settings,
-      Sliders,
-      Volume2,
     },
     data() {
       return {
         platform: "",
         saved: false,
+        saving: false,
+        error: null,
         restarted: false,
         config: null,
         currentTab: "general",
@@ -249,11 +193,17 @@
       dirty() {
         return this.config !== null && this.savedSnapshot !== null && JSON.stringify(this.config) !== this.savedSnapshot;
       },
-      generalTabs() {
-        return this.tabs.filter(tab => !ENCODER_TAB_IDS.has(tab.id));
+      /** Option that the server names, in quotes, in its answer to a failed save. */
+      wrongOption() {
+        return this.allConfigOptions.find(option => this.error.includes(`'${option.key}'`));
       },
-      encoderTabs() {
-        return this.tabs.filter(tab => ENCODER_TAB_IDS.has(tab.id));
+      groups() {
+        const pick = ids => ids.map(id => this.tabs.find(tab => tab.id === id)).filter(Boolean);
+        return [
+          { name: this.$t('config.category_group_basic'), tabs: pick(['general', 'input', 'av', 'network']) },
+          { name: this.$t('config.encoders'), tabs: this.tabs.filter(tab => ENCODER_TAB_IDS.has(tab.id)) },
+          { name: this.$t('config.category_advanced'), tabs: pick(['advanced', 'files']) },
+        ];
       },
       allConfigOptions() {
         const options = [];
@@ -261,7 +211,7 @@
           Object.keys(tab.options).forEach(key => {
             options.push({
               key: key,
-              label: key.replaceAll('_', ' ').replaceAll(/\b\w/g, l => l.toUpperCase()),
+              label: this.$t(`config.${key}`),
               tab: this.$t(tab.nameKey),
               tabId: tab.id
             });
@@ -271,12 +221,21 @@
       },
       searchResults() {
         if (!this.searchQuery) return [];
-        const query = this.searchQuery.toLowerCase();
-        return this.allConfigOptions.filter(option =>
-          option.key.toLowerCase().includes(query) ||
-          option.label.toLowerCase().includes(query)
-        );
+        const plain = text => text.normalize('NFD').replaceAll(/[\u0300-\u036f]/g, '').toLowerCase();
+        const query = plain(this.searchQuery);
+        const named = this.allConfigOptions.filter(option => !option.label.startsWith('config.'));
+        const inName = named.filter(option => plain(option.label).includes(query));
+        const inHelp = named.filter(option => {
+          const help = this.$t(`config.${option.key}_desc`);
+          return !inName.includes(option) && !help.startsWith('config.') && plain(help).includes(query);
+        });
+        return [...inName, ...inHelp].slice(0, 12);
       }
+    },
+    watch: {
+      currentTab() {
+        this.moveName();
+      },
     },
     created() {
       fetch("./api/config")
@@ -334,26 +293,11 @@
         }
         return Object.keys(tab.options).filter(key => !configValuesEqual(this.config[key], tab.options[key])).length;
       },
-      getTabIcon(tabId) {
-        const iconMap = {
-          'general': 'Settings',
-          'input': 'Gamepad2',
-          'av': 'Volume2',
-          'network': 'NetworkIcon',
-          'files': 'FileCog',
-          'advanced': 'Sliders',
-          'nv': 'Gpu',
-          'amd': 'Gpu',
-          'qsv': 'Gpu',
-          'vaapi': 'Gpu',
-          'vt': 'Gpu',
-          'vulkan': 'Gpu',
-          'sw': 'Cpu',
-        };
-        return iconMap[tabId] || 'Settings';
-      },
       forceUpdate() {
         this.$forceUpdate()
+      },
+      moveName() {
+        slide(this.groups.flatMap(group => group.tabs).findIndex(tab => tab.id === this.currentTab) + 1);
       },
       serialize() {
         return structuredClone(toRaw(this.config));
@@ -361,6 +305,9 @@
       save() {
         this.saved = false;
         this.restarted = false;
+        this.error = null;
+        this.saving = true;
+        const snapshot = JSON.stringify(this.config);
 
         // create a temp copy of this.config to use for the post request
         let config = this.serialize();
@@ -380,15 +327,22 @@
             'Content-Type': 'application/json'
           },
           body: JSON.stringify(config),
-        }).then((r) => {
+        }).then(async (r) => {
           if (r.status === 200) {
             this.saved = true
-            this.savedSnapshot = JSON.stringify(this.config)
+            this.savedSnapshot = snapshot
             return this.saved
           }
           else {
+            const body = await r.json().catch(() => ({}))
+            this.error = body.error || `HTTP ${r.status}`
             return false
           }
+        }).catch((e) => {
+          this.error = e.message
+          return false
+        }).finally(() => {
+          this.saving = false
         });
       },
       apply() {
@@ -410,65 +364,16 @@
           }
         });
       },
-      handleSearch() {
-        // Clear all highlighting
-        document.querySelectorAll('.config-search-highlight').forEach(el => {
-          el.classList.remove('config-search-highlight');
-        });
-
-        if (!this.searchQuery) {
-          // Show all form groups when search is cleared
-          document.querySelectorAll('.mb-3').forEach(el => {
-            el.style.display = '';
-          });
-          return;
-        }
-
-        const results = this.searchResults;
-
-        if (results.length === 0) {
-          return;
-        }
-
-        // Switch to the tab of the first result
-        if (results.length > 0 && results[0].tabId !== this.currentTab) {
-          this.currentTab = results[0].tabId;
-        }
-
-        // Wait for tab content to render
+      show(option) {
+        this.currentTab = option.tabId;
+        this.searchQuery = '';
         this.$nextTick(() => {
-          // Hide all form groups first
-          document.querySelectorAll('.config-page .mb-3').forEach(el => {
-            el.style.display = 'none';
-          });
-
-          // Show only matching elements
-          results.forEach(result => {
-            const element = document.getElementById(result.key);
-
-            if (element) {
-              // Show the element's container
-              const container = element.closest('.mb-3');
-              if (container) {
-                container.style.display = '';
-              }
-            }
-          });
-
-          // Scroll to and highlight the first result
-          if (results.length > 0) {
-            const firstElement = document.getElementById(results[0].key);
-            if (firstElement) {
-              const container = firstElement.closest('.mb-3');
-              if (container) {
-                container.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                container.classList.add('config-search-highlight');
-                setTimeout(() => {
-                  container.classList.remove('config-search-highlight');
-                }, 3000);
-              }
-            }
-          }
+          const field = document.getElementById(option.key);
+          const row = field?.closest('.mb-3') || field;
+          row?.scrollIntoView({ block: 'center' });
+          row?.classList.add('config-search-highlight');
+          setTimeout(() => row?.classList.remove('config-search-highlight'), 2500);
+          field?.focus({ preventScroll: true });
         });
       },
     },
@@ -506,6 +411,7 @@
 
       // Call handleHash for the initial load
       this.hashChangeHandler();
+      this.moveName();
 
       // Add hashchange event listener
       window.addEventListener("hashchange", this.hashChangeHandler);

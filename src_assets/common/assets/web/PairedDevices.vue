@@ -25,7 +25,7 @@
                  :id="'toggle-' + client.uuid"
                  :checked="client.enabled"
                  @change="toggleClient(client.uuid, !client.enabled)">
-          <label class="form-check-label" :for="'toggle-' + client.uuid">{{ $t('pin.client_enabled') }}</label>
+          <label class="form-check-label" :for="'toggle-' + client.uuid">{{ $t(client.enabled ? '_common.enabled' : '_common.disabled') }}</label>
         </div>
         <button class="btn btn-sx" @click="unpairSingle(client.uuid)">{{ $t('pin.remove') }}</button>
       </li>

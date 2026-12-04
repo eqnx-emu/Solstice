@@ -1,5 +1,5 @@
 import { mount } from '@vue/test-utils'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import DisplayDeviceOptions from '../../src_assets/common/assets/web/configs/tabs/audiovideo/DisplayDeviceOptions.vue'
 import Advanced from '../../src_assets/common/assets/web/configs/tabs/Advanced.vue'
@@ -10,6 +10,9 @@ import Network from '../../src_assets/common/assets/web/configs/tabs/Network.vue
 const globalOptions = {
   mocks: {
     $t: key => key,
+  },
+  provide: {
+    i18n: { t: key => key },
   },
   stubs: {
     Checkbox: true,
@@ -95,6 +98,42 @@ describe('configuration accessibility', () => {
     for (const input of remappingWrapper.findAll('tbody input')) {
       expect(remappingWrapper.get(`label[for="${input.attributes('id')}"]`).classes()).toContain('visually-hidden')
     }
+  })
+})
+
+describe('removing a row', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  const remapping = entry => ({
+    dd_configuration_option: 'ensure_active',
+    dd_mode_remapping: { mixed: [entry], refresh_rate_only: [], resolution_only: [] },
+    dd_refresh_rate_option: 'auto',
+    dd_resolution_option: 'auto',
+  })
+
+  it.each([
+    ['command', General, { global_prep_cmd: [{ do: 'start', undo: '' }] }, { global_prep_cmd: [{ do: '', undo: '' }] }, '#global_prep_cmd tbody tr', '#global_prep_cmd .btn-danger'],
+    ['resolution', DisplayDeviceOptions, remapping({ final_resolution: '1920x1080' }), remapping({ final_resolution: '' }), 'tbody tr', 'tbody .btn-danger'],
+    ['key', Inputs, { keyboard: 'enabled', keybindings: '[0x10,0xA0]' }, { keyboard: 'enabled', keybindings: '[]' }, '.keybinding-remove', '.keybinding-remove .btn-danger'],
+  ])('asks first when the %s has content', async (_name, component, filled, empty, row, button) => {
+    const confirm = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirm)
+    const options = config => ({ props: { platform: 'windows', config }, global: globalOptions })
+
+    const wrapper = mount(component, options(filled))
+    await wrapper.get(button).trigger('click')
+    expect(wrapper.findAll(row)).toHaveLength(1)
+    confirm.mockReturnValue(true)
+    await wrapper.get(button).trigger('click')
+    expect(wrapper.findAll(row)).toHaveLength(0)
+    expect(confirm).toHaveBeenCalledTimes(2)
+
+    const blank = mount(component, options(empty))
+    if (blank.find(button).exists()) {
+      await blank.get(button).trigger('click')
+      expect(blank.findAll(row)).toHaveLength(0)
+    }
+    expect(confirm).toHaveBeenCalledTimes(2)
   })
 })
 

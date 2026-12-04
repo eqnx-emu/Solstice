@@ -1918,6 +1918,27 @@ namespace confighttp {
   }
 
   /**
+   * @brief Get the address that a client on the local network uses to reach this host.
+   * @param request The HTTP request object.
+   * @return Address and port, or an empty string when the host has no network.
+   */
+  std::string get_client_facing_address(const req_https_t &request) {
+    auto address = request->local_endpoint().address();
+    if (address.is_loopback()) {
+      // Connecting a UDP socket sends nothing: it only selects the interface of the default route
+      boost::asio::io_context io_context;
+      boost::asio::ip::udp::socket socket {io_context, boost::asio::ip::udp::v4()};
+      boost::system::error_code error;
+      socket.connect({boost::asio::ip::make_address("192.0.2.1"), 9}, error);
+      if (error) {
+        return {};
+      }
+      address = socket.local_endpoint().address();
+    }
+    return std::format("{}:{}", net::addr_to_url_escaped_string(address), net::map_port(nvhttp::PORT_HTTP));
+  }
+
+  /**
    * @brief List client pairing requests that are waiting for PIN approval.
    *
    * @api_examples{/api/pin|:| GET|:| null}
@@ -1930,6 +1951,7 @@ namespace confighttp {
     print_req(request);
 
     nlohmann::json output_tree;
+    output_tree["address"] = get_client_facing_address(request);
     output_tree["pairings"] = nlohmann::json::array();
     for (const auto &pairing : nvhttp::get_pending_pairings()) {
       output_tree["pairings"].push_back({

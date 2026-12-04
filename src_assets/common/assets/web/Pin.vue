@@ -8,6 +8,11 @@
       </div>
     </header>
 
+    <section class="address" v-if="address">
+      <p>{{ $t('pin.host_address') }}</p>
+      <strong>{{ address }}</strong>
+    </section>
+
     <form id="form" class="sx-split" @submit.prevent="registerDevice">
       <section class="sx-panel sx-wide">
         <div class="sx-panel-head"><h2>{{ $t('pin.waiting_title') }}</h2></div>
@@ -65,6 +70,7 @@
     inject: ['i18n'],
     data() {
       return {
+        address: '',
         name: '',
         pendingPairings: [],
         pin: '',
@@ -101,6 +107,7 @@
           }
 
           const body = await response.json();
+          this.address = body.address;
           this.pendingPairings = body.pairings || [];
           if (!this.pendingPairings.some((pairing) => pairing.id === this.selectedPairingId)) {
             this.selectedPairingId = this.pendingPairings.length === 1 ? this.pendingPairings[0].id : '';

@@ -1,20 +1,14 @@
 <template>
-  <nav class="navbar navbar-sunshine">
-    <div class="container-fluid">
-      <span class="navbar-brand" title="Solstice">
-        <img src="/images/logo-sunshine-45.png" height="45" alt="Solstice">
-      </span>
-      <ThemeToggle/>
-    </div>
-  </nav>
+  <header class="top">
+    <span class="brand"><Mark/>Solstice</span>
+    <ThemeToggle class="ms-auto"/>
+  </header>
 </template>
 
-<script>
+<script setup>
+import Mark from './Mark.vue'
 import ThemeToggle from './ThemeToggle.vue'
+import { paint } from './look'
 
-export default {
-  components: {
-    ThemeToggle,
-  },
-}
+paint('/welcome')
 </script>

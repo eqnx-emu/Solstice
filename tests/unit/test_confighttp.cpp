@@ -665,6 +665,11 @@ TEST_F(ConfigHttpTest, PairingRestApiListsAuthenticatedPendingRequests) {
   EXPECT_EQ(body.at("pairings").front().at("id"), pairing_id);
   EXPECT_EQ(body.at("pairings").front().at("name"), "REST client");
   EXPECT_EQ(body.at("pairings").front().at("address"), "192.0.2.30");
+
+  // The client connects through the loopback interface, which no other device can reach
+  const auto address = body.at("address").get<std::string>();
+  EXPECT_FALSE(address.starts_with("127."));
+  EXPECT_TRUE(address.empty() || address.ends_with(std::format(":{}", net::map_port(nvhttp::PORT_HTTP))));
 }
 
 TEST_F(ConfigHttpTest, PairingRestApiRejectsMalformedFieldsWithoutConsumingRequest) {
