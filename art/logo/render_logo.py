@@ -1,299 +1,184 @@
-"""Render every Solstice icon from the shapes in solstice.svg.
+"""Generate every Solstice logo file: "SO" on a half yellow, half night tile, next to the "EQ" of Equinox.
 
-Solstice uses the same mark as Equinox (Moonlight-Switch fork), so the two apps read as a pair.
+Run from anywhere:  python art/logo/render_logo.py
+Needs Pillow and fonttools.
 
-Run from the repository root:  python art/logo/render_logo.py
-Needs Pillow. Shapes live on a 100-unit grid (same as solstice.svg). Raster output is drawn at
-8x supersampling and downscaled so edges stay smooth. The SVG outputs are written from the same
-shape data, so every format matches.
-
-The tray state icons (playing, pausing, locked) put a round badge in the lower right corner of
-the mark. Output file names keep their upstream Sunshine names so no build or code change is
-needed.
+The tray state icons (playing, pausing, locked) put a round badge in the lower right corner. Output file names keep
+their upstream Sunshine names so no build or code change is needed.
 """
-import os
+from pathlib import Path
 
+from fontTools.pens.boundsPen import BoundsPen
+from fontTools.pens.svgPathPen import SVGPathPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(os.path.dirname(HERE))  # art/logo -> repo
-WEB_IMG = os.path.join(ROOT, "src_assets", "common", "assets", "web", "public", "images")
-MACOS = os.path.join(ROOT, "src_assets", "macos")
-FONT = os.path.join(HERE, "onest_semibold.ttf")
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+WEB = ROOT / "src_assets" / "common" / "assets" / "web"
+IMG = WEB / "public" / "images"
+MACOS = ROOT / "src_assets" / "macos"
+BRANDING = ROOT / "branding"
+SITE = ROOT / "site" / "assets"
+FONT = HERE / "big_shoulders_900.ttf"
 
-DUSK = (22, 26, 51)
-DUSK_GLOW = (35, 40, 88)
-SUN = (244, 184, 96)
-MOON = (157, 184, 255)
-TEXT_LIGHT = (238, 240, 250)
-SS = 8
+YELLOW = (0xFF, 0xC2, 0x2B)
+NIGHT = (0x0F, 0x14, 0x40)
+PAPER = (238, 240, 250)
 
-RAYS = [(14, 50, 4, 50), (21.7, 27, 14.6, 19.9), (21.7, 73, 14.6, 80.1), (47, 10, 47, 2), (47, 90, 47, 98)]
-RAY_WIDTH = 5
-CRATERS = [(62, 38, 4, 0.35), (66, 60, 6, 0.25)]
-STAR = [(88, 22), (89.6, 26), (93.6, 27.6), (89.6, 29.2), (88, 33.2), (86.4, 29.2), (82.4, 27.6), (86.4, 26)]
-DOT = (92, 72, 2.2)
+S = 1024
+LETTER_HEIGHT = 760
+LETTERS = (("S", NIGHT, S * 0.26), ("O", YELLOW, S * 0.74))  # letter, colour, centre x
 
-# Tray state badge: a disc in the lower right corner, cut out from the mark by a thin gap.
-BADGE_X, BADGE_Y, BADGE_R, BADGE_GAP = 76, 76, 21, 4
-BADGE_COLORS = {
-    "playing": (126, 224, 168),
-    "pausing": SUN,
-    "locked": (163, 171, 201),
-}
-PLAY = [(70.5, 65.5), (70.5, 86.5), (88, 76)]
-PAUSE_BARS = [(71, 68, 71, 84), (81, 68, 81, 84)]
-PAUSE_WIDTH = 5
-LOCK_BODY = (67, 74, 85, 87, 3)  # x1, y1, x2, y2, corner radius
-LOCK_SHACKLE = (76, 74, 6, 3.5)  # cx, cy, radius, stroke width
+# Tray state badge: a disc in place of the lower right corner, with a thin gap around it.
+BADGE_CENTER, BADGE_R, BADGE_GAP = 778, 246, 44
+BADGES = {"playing": (126, 224, 168), "pausing": (255, 157, 66), "locked": (163, 171, 201)}
+PLAY = [(712, 660), (712, 896), (908, 778)]
+PAUSE = [(690, 670, 750, 886), (806, 670, 866, 886)]
+LOCK = [(674, 762, 882, 900), (706, 700, 742, 762), (814, 700, 850, 762)]
+LOCK_ARCH = (706, 628, 850, 772, 36)  # box, stroke width
 
 
-def hexc(rgb):
-    """Format an RGB tuple as #rrggbb."""
-    return "#%02x%02x%02x" % rgb
+def badge_shapes(state):
+    """The sign on the badge, as ("polygon", points), ("rect", box) or ("arch", box, stroke width)."""
+    if state == "playing":
+        return [("polygon", PLAY)]
+    if state == "pausing":
+        return [("rect", box) for box in PAUSE]
+    return [*(("rect", box) for box in LOCK), ("arch", LOCK_ARCH[:4], LOCK_ARCH[4])]
 
 
-def fmt(v):
-    """Format a number for SVG without trailing zeros."""
-    return ("%.2f" % v).rstrip("0").rstrip(".")
+def tile(size, badge=None):
+    """The icon as a square image of `size` px."""
+    im = Image.new("RGB", (S, S), YELLOW)
+    im.paste(NIGHT, (S // 2, 0, S, S))
+    font = ImageFont.truetype(str(FONT), 1600)
+    for letter, color, cx in LETTERS:
+        x0, y0, x1, y1 = font.getbbox(letter)
+        mask = Image.new("L", (x1 - x0, y1 - y0), 0)
+        ImageDraw.Draw(mask).text((-x0, -y0), letter, font=font, fill=255)
+        mask = mask.resize((round(mask.width * LETTER_HEIGHT / mask.height), LETTER_HEIGHT), Image.LANCZOS)
+        im.paste(color, (round(cx - mask.width / 2), (S - LETTER_HEIGHT) // 2), mask)
+    im = im.convert("RGBA")
+    if badge:
+        def disc(r):
+            return [BADGE_CENTER - r] * 2 + [BADGE_CENTER + r] * 2
 
-
-def mark_svg_body(detail=True, badge=None):
-    """SVG elements (100-unit grid) for the mark, optionally with a tray state badge."""
-    out = ['<g stroke="%s" stroke-width="%s" stroke-linecap="round">' % (hexc(SUN), RAY_WIDTH)]
-    for x1, y1, x2, y2 in RAYS:
-        out.append('  <line x1="%s" y1="%s" x2="%s" y2="%s"/>' % tuple(map(fmt, (x1, y1, x2, y2))))
-    out.append("</g>")
-    out.append('<path d="M47 20 A30 30 0 0 0 47 80 Z" fill="%s"/>' % hexc(SUN))
-    out.append('<path d="M53 20 A30 30 0 0 1 53 80 Z" fill="%s"/>' % hexc(MOON))
-    if detail:
-        for cx, cy, r, a in CRATERS:
-            out.append('<circle cx="%s" cy="%s" r="%s" fill="%s" opacity="%s"/>' % (cx, cy, r, hexc(DUSK), a))
-        if badge is None:
-            pts = " ".join("%s,%s" % (fmt(x), fmt(y)) for x, y in STAR)
-            out.append('<polygon points="%s" fill="%s"/>' % (pts, hexc(MOON)))
-            out.append('<circle cx="%s" cy="%s" r="%s" fill="%s"/>' % (DOT[0], DOT[1], DOT[2], hexc(MOON)))
-    if badge is None:
-        return out
-    # Wrap the mark in a mask so the badge sits in a transparent gap.
-    mask = (
-        '<mask id="badge-gap" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">'
-        '<rect width="100" height="100" fill="#fff"/>'
-        '<circle cx="%s" cy="%s" r="%s" fill="#000"/></mask>' % (BADGE_X, BADGE_Y, BADGE_R + BADGE_GAP)
-    )
-    out = ["<defs>%s</defs>" % mask, '<g mask="url(#badge-gap)">'] + ["  " + line for line in out] + ["</g>"]
-    out.append('<circle cx="%s" cy="%s" r="%s" fill="%s"/>' % (BADGE_X, BADGE_Y, BADGE_R, hexc(BADGE_COLORS[badge])))
-    if badge == "playing":
-        pts = " ".join("%s,%s" % (fmt(x), fmt(y)) for x, y in PLAY)
-        out.append('<polygon points="%s" fill="%s" stroke="%s" stroke-width="2" stroke-linejoin="round"/>'
-                   % (pts, hexc(DUSK), hexc(DUSK)))
-    elif badge == "pausing":
-        out.append('<g stroke="%s" stroke-width="%s" stroke-linecap="round">' % (hexc(DUSK), PAUSE_WIDTH))
-        for x1, y1, x2, y2 in PAUSE_BARS:
-            out.append('  <line x1="%s" y1="%s" x2="%s" y2="%s"/>' % (x1, y1, x2, y2))
-        out.append("</g>")
-    elif badge == "locked":
-        cx, cy, r, w = LOCK_SHACKLE
-        out.append('<path d="M%s %s V%s A%s %s 0 0 1 %s %s V%s" fill="none" stroke="%s" stroke-width="%s"/>'
-                   % (fmt(cx - r), fmt(cy + 1), fmt(cy), r, r, fmt(cx + r), fmt(cy), fmt(cy + 1), hexc(DUSK), w))
-        x1, y1, x2, y2, rr = LOCK_BODY
-        out.append('<rect x="%s" y="%s" width="%s" height="%s" rx="%s" fill="%s"/>'
-                   % (x1, y1, x2 - x1, y2 - y1, rr, hexc(DUSK)))
-    return out
-
-
-def mark_svg(title, detail=True, badge=None):
-    """A standalone SVG document of the mark."""
-    body = "\n".join("  " + line for line in mark_svg_body(detail, badge))
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 100 100">\n'
-            "  <!-- Generated by art/logo/render_logo.py from art/logo/solstice.svg. Do not edit by hand. -->\n"
-            "  <title>%s</title>\n%s\n</svg>\n" % (title, body))
-
-
-def tile_svg(title):
-    """The macOS app icon source: the mark on a rounded dusk tile with a soft glow."""
-    body = "\n".join("    " + line for line in mark_svg_body())
-    return ('<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 100 100">\n'
-            "  <!-- Generated by art/logo/render_logo.py from art/logo/solstice.svg. Do not edit by hand. -->\n"
-            "  <title>%s</title>\n"
-            "  <defs>\n"
-            '    <radialGradient id="glow" cx="50" cy="35" r="70" gradientUnits="userSpaceOnUse">\n'
-            '      <stop offset="0" stop-color="%s"/>\n'
-            '      <stop offset="1" stop-color="%s"/>\n'
-            "    </radialGradient>\n"
-            "  </defs>\n"
-            '  <rect width="100" height="100" rx="20.3" fill="url(#glow)"/>\n'
-            '  <g transform="translate(12.5 12.5) scale(0.75)">\n%s\n  </g>\n</svg>\n'
-            % (title, hexc(DUSK_GLOW), hexc(DUSK), body))
-
-
-def draw_mark(size, detail=True, badge=None):
-    """The mark on a transparent square of `size` px."""
-    big = size * SS
-    k = big / 100.0
-    im = Image.new("RGBA", (big, big), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-
-    def p(x, y):
-        return (x * k, y * k)
-
-    def round_line(draw, x1, y1, x2, y2, width, fill):
-        w = width * k
-        draw.line([p(x1, y1), p(x2, y2)], fill=fill, width=round(w))
-        for x, y in ((x1, y1), (x2, y2)):
-            cx, cy = p(x, y)
-            draw.ellipse([cx - w / 2, cy - w / 2, cx + w / 2, cy + w / 2], fill=fill)
-
-    for x1, y1, x2, y2 in RAYS:
-        round_line(d, x1, y1, x2, y2, RAY_WIDTH, SUN)
-
-    # Sun half (left) and moon half (right), radius 30, 6-unit gap.
-    d.pieslice([p(17, 20), p(77, 80)], 90, 270, fill=SUN)
-    d.pieslice([p(23, 20), p(83, 80)], 270, 90, fill=MOON)
-
-    if detail:
-        crater = Image.new("RGBA", im.size, (0, 0, 0, 0))
-        cd = ImageDraw.Draw(crater)
-        for cx, cy, r, a in CRATERS:
-            cd.ellipse([p(cx - r, cy - r), p(cx + r, cy + r)], fill=DUSK + (round(255 * a),))
-        im = Image.alpha_composite(im, crater)
+        alpha = Image.new("L", im.size, 255)
+        ImageDraw.Draw(alpha).ellipse(disc(BADGE_R + BADGE_GAP), fill=0)
+        alpha.paste(0, (BADGE_CENTER, BADGE_CENTER, S, S))
+        im.putalpha(ImageChops.multiply(im.getchannel("A"), alpha))
         d = ImageDraw.Draw(im)
-        if badge is None:
-            d.polygon([p(x, y) for x, y in STAR], fill=MOON)
-            d.ellipse([p(DOT[0] - DOT[2], DOT[1] - DOT[2]), p(DOT[0] + DOT[2], DOT[1] + DOT[2])], fill=MOON)
-
-    if badge is not None:
-        gap = Image.new("L", im.size, 255)
-        rg = BADGE_R + BADGE_GAP
-        ImageDraw.Draw(gap).ellipse([p(BADGE_X - rg, BADGE_Y - rg), p(BADGE_X + rg, BADGE_Y + rg)], fill=0)
-        im.putalpha(ImageChops.multiply(im.getchannel("A"), gap))
-        d = ImageDraw.Draw(im)
-        r = BADGE_R
-        d.ellipse([p(BADGE_X - r, BADGE_Y - r), p(BADGE_X + r, BADGE_Y + r)], fill=BADGE_COLORS[badge])
-        if badge == "playing":
-            d.polygon([p(x, y) for x, y in PLAY], fill=DUSK)
-            for (x1, y1), (x2, y2) in zip(PLAY, PLAY[1:] + PLAY[:1]):
-                round_line(d, x1, y1, x2, y2, 2, DUSK)
-        elif badge == "pausing":
-            for x1, y1, x2, y2 in PAUSE_BARS:
-                round_line(d, x1, y1, x2, y2, PAUSE_WIDTH, DUSK)
-        elif badge == "locked":
-            cx, cy, sr, w = LOCK_SHACKLE
-            outer = sr + w / 2
-            d.arc([p(cx - outer, cy - outer), p(cx + outer, cy + outer)], 180, 360, fill=DUSK, width=round(w * k))
-            d.rectangle([p(cx - outer, cy), p(cx - sr + w / 2, cy + 1)], fill=DUSK)
-            d.rectangle([p(cx + sr - w / 2, cy), p(cx + outer, cy + 1)], fill=DUSK)
-            x1, y1, x2, y2, rr = LOCK_BODY
-            d.rounded_rectangle([p(x1, y1), p(x2, y2)], radius=rr * k, fill=DUSK)
-
+        d.ellipse(disc(BADGE_R), fill=BADGES[badge])
+        for kind, box, *width in badge_shapes(badge):
+            if kind == "polygon":
+                d.polygon(box, fill=NIGHT)
+            elif kind == "rect":
+                d.rectangle(box, fill=NIGHT)
+            else:
+                d.arc(box, 180, 360, fill=NIGHT, width=width[0])
     return im.resize((size, size), Image.LANCZOS)
 
 
-def glow_tile(width, height, radius=0):
-    """A dusk tile with a soft glow centered in the upper part, optionally with rounded corners."""
-    bw, bh = width * SS, height * SS
-    tile = Image.new("RGBA", (bw, bh), DUSK + (255,))
-    glow = Image.new("L", (bw, bh), 0)
-    gd = ImageDraw.Draw(glow)
-    cx, cy, rmax = bw * 0.5, bh * 0.35, max(bw, bh) * 0.7
-    steps = 64
-    for i in range(steps, 0, -1):
-        r = rmax * i / steps
-        gd.ellipse([cx - r, cy - r, cx + r, cy + r], fill=round(255 * (1 - i / steps)))
-    tile.paste(Image.new("RGBA", (bw, bh), DUSK_GLOW + (255,)), (0, 0), glow)
-    if radius:
-        mask = Image.new("L", (bw, bh), 0)
-        ImageDraw.Draw(mask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=radius * SS, fill=255)
-        tile.putalpha(mask)
-    return tile.resize((width, height), Image.LANCZOS)
+def svg_body(badge=None):
+    """SVG elements of the icon, on a grid of S units."""
+    glyphs = TTFont(FONT).getGlyphSet()
+    out = [f'<path fill="#{bytes(YELLOW).hex()}" d="M0 0h{S}v{S}H0z"/>',
+           f'<path fill="#{bytes(NIGHT).hex()}" d="M{S // 2} 0h{S // 2}v{S}H{S // 2}z"/>']
+    for letter, color, cx in LETTERS:
+        bounds = BoundsPen(glyphs)
+        glyphs[letter].draw(bounds)
+        x0, y0, x1, y1 = bounds.bounds
+        k = LETTER_HEIGHT / (y1 - y0)
+        path = SVGPathPen(glyphs, ntos=lambda v: f"{v:.1f}".removesuffix(".0"))
+        glyphs[letter].draw(TransformPen(path, (k, 0, 0, -k, cx - k * (x0 + x1) / 2, S / 2 + k * (y0 + y1) / 2)))
+        out.append(f'<path fill="#{bytes(color).hex()}" d="{path.getCommands()}"/>')
+    if not badge:
+        return out
+    c = f'cx="{BADGE_CENTER}" cy="{BADGE_CENTER}"'
+    night = f'fill="#{bytes(NIGHT).hex()}"'
+    out = [f'<mask id="gap"><path fill="#fff" d="M0 0h{S}v{S}H0z"/><circle {c} r="{BADGE_R + BADGE_GAP}"/>'
+           f'<path d="M{BADGE_CENTER} {BADGE_CENTER}H{S}V{S}H{BADGE_CENTER}z"/></mask>',
+           '<g mask="url(#gap)">', *out, "</g>", f'<circle {c} r="{BADGE_R}" fill="#{bytes(BADGES[badge]).hex()}"/>']
+    for kind, box, *width in badge_shapes(badge):
+        if kind == "polygon":
+            out.append(f'<path {night} d="M{" ".join(f"{x} {y}" for x, y in box)}z"/>')
+            continue
+        x0, y0, x1, y1 = box
+        if kind == "rect":
+            out.append(f'<path {night} d="M{x0} {y0}H{x1}V{y1}H{x0}z"/>')
+        else:
+            w, r, y = width[0], (x1 - x0) // 2, (y0 + y1) // 2
+            out.append(f'<path {night} d="M{x0} {y}A{r} {r} 0 0 1 {x1} {y}H{x1 - w}A{r - w} {r - w} 0 0 0 {x0 + w} {y}z"/>')
+    return out
 
 
-def app_icon(size, rounded=False):
-    """Square app icon: the mark at 75% on a dusk tile."""
-    tile = glow_tile(size, size, round(size * 0.203) if rounded else 0)
-    mark = draw_mark(round(size * 0.75))
-    off = (size - mark.width) // 2
-    tile.alpha_composite(mark, (off, off))
-    return tile
+def write_svg(path, badge=None):
+    """Write the icon as an SVG file."""
+    lines = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {S} {S}">',
+             "  <!-- Generated by art/logo/render_logo.py. -->", *("  " + line for line in svg_body(badge)), "</svg>", ""]
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+def write_vue(path):
+    """Write the icon as the component that the menu of the web UI shows."""
+    lines = ["<!-- Generated by art/logo/render_logo.py. -->", "<template>",
+             f'  <svg viewBox="0 0 {S} {S}" aria-hidden="true">', *("    " + line for line in svg_body()), "  </svg>",
+             "</template>", ""]
+    path.write_text("\n".join(lines), encoding="utf-8", newline="\n")
+
+
+def save_ico(path, sizes, badge=None):
+    """Write an .ico with one image for each size."""
+    images = [tile(size, badge) for size in sizes]
+    images[-1].save(path, sizes=[(size, size) for size in sizes], append_images=images[:-1])
 
 
 def wordmark(text_color, width=848, height=208):
-    """Mark plus "Solstice" on a transparent background, for the README."""
+    """The icon and "Solstice" on a transparent background."""
     out = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    mark = draw_mark(176)
-    out.alpha_composite(mark, (8, (height - 176) // 2))
-    font = ImageFont.truetype(FONT, 132)
-    d = ImageDraw.Draw(out)
-    box = d.textbbox((0, 0), "Solstice", font=font)
-    x = 8 + 176 + 36
-    y = (height - (box[3] - box[1])) // 2 - box[1]
-    d.text((x, y), "Solstice", font=font, fill=text_color)
+    out.paste(tile(176), (8, 16))
+    font = ImageFont.truetype(str(FONT), 160)
+    ImageDraw.Draw(out).text((8 + 176 + 36, height / 2 + font.getbbox("S", anchor="ls")[1] / -2),
+                             "Solstice", font=font, fill=text_color, anchor="ls")
     return out
 
 
 def poster(width=720, height=1080):
-    """Store poster art: the mark and the name on a tall dusk tile."""
-    out = glow_tile(width, height)
-    mark = draw_mark(round(width * 0.6))
-    out.alpha_composite(mark, ((width - mark.width) // 2, round(height * 0.36 - mark.height / 2)))
-    font = ImageFont.truetype(FONT, 104)
-    d = ImageDraw.Draw(out)
-    box = d.textbbox((0, 0), "Solstice", font=font)
-    d.text(((width - (box[2] - box[0])) // 2 - box[0], round(height * 0.68)), "Solstice", font=font, fill=TEXT_LIGHT)
-    return out.convert("RGB")
-
-
-def save_ico(path, sizes, badge=None):
-    """Write a multi-size .ico, dropping the small details below 64 px."""
-    images = [draw_mark(s, detail=s >= 64, badge=badge) for s in sizes]
-    images[-1].save(path, format="ICO", sizes=[(s, s) for s in sizes], append_images=images[:-1])
-
-
-def write(path, text):
-    """Write a text file with LF line endings."""
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        f.write(text)
+    """Store poster art: the icon over the name."""
+    out = Image.new("RGB", (width, height), PAPER)
+    out.paste(tile(width).convert("RGB"), (0, 0))
+    font = ImageFont.truetype(str(FONT), 200)
+    ImageDraw.Draw(out).text((width / 2, (width + height) / 2), "Solstice", font=font, fill=NIGHT, anchor="mm")
+    return out
 
 
 ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
 TRAY_ICO_SIZES = [16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 80, 96, 112, 128, 144, 160, 176, 192,
                   208, 224, 240, 256]
 
-
-def main():
-    # App icon and tray default (vite copies sunshine.svg to images/logo-sunshine.svg).
-    write(os.path.join(ROOT, "sunshine.svg"), mark_svg("Solstice"))
-    draw_mark(256).save(os.path.join(ROOT, "sunshine.png"))
-    save_ico(os.path.join(ROOT, "sunshine.ico"), ICO_SIZES)
-
-    # Web UI logo and favicon.
-    draw_mark(16, detail=False).save(os.path.join(WEB_IMG, "logo-sunshine-16.png"))
-    draw_mark(45, detail=False).save(os.path.join(WEB_IMG, "logo-sunshine-45.png"))
-    save_ico(os.path.join(WEB_IMG, "sunshine.ico"), ICO_SIZES)
-
-    # Tray state icons.
-    for state in BADGE_COLORS:
-        base = os.path.join(WEB_IMG, "sunshine-%s" % state)
-        write(base + ".svg", mark_svg("Solstice (%s)" % state, badge=state))
-        draw_mark(256, badge=state).save(base + ".png")
-        draw_mark(16, detail=False, badge=state).save(base + "-16.png")
-        draw_mark(45, detail=False, badge=state).save(base + "-45.png")
-        save_ico(base + ".ico", TRAY_ICO_SIZES, badge=state)
-
-    # macOS app icon.
-    write(os.path.join(MACOS, "sunshine-icon.svg"), tile_svg("Solstice macOS app icon"))
-    app_icon(1024, rounded=True).save(os.path.join(MACOS, "build", "sunshine.icns"), format="ICNS")
-
-    # Documentation site and store art.
-    draw_mark(256).save(os.path.join(ROOT, "gh-pages-template", "assets", "img", "navbar-avatar.png"))
-    draw_mark(1080).save(os.path.join(ROOT, "branding", "ms-store", "box-art.png"))
-    poster().save(os.path.join(ROOT, "branding", "ms-store", "poster-art.png"))
-
-    # README wordmarks.
-    wordmark(TEXT_LIGHT).save(os.path.join(ROOT, "branding", "solstice_logo_dark.png"))
-    wordmark(DUSK).save(os.path.join(ROOT, "branding", "solstice_logo_light.png"))
-    print("ok")
-
-
 if __name__ == "__main__":
-    main()
+    for path in (HERE / "solstice.svg", ROOT / "sunshine.svg", MACOS / "sunshine-icon.svg", SITE / "logo.svg"):
+        write_svg(path)
+    write_vue(WEB / "Mark.vue")
+    tile(256).save(ROOT / "sunshine.png")
+    for path in (ROOT / "sunshine.ico", IMG / "sunshine.ico"):
+        save_ico(path, ICO_SIZES)
+    for size in (16, 45):
+        tile(size).save(IMG / f"logo-sunshine-{size}.png")
+
+    for state in BADGES:
+        write_svg(IMG / f"sunshine-{state}.svg", state)
+        tile(256, state).save(IMG / f"sunshine-{state}.png")
+        for size in (16, 45):
+            tile(size, state).save(IMG / f"sunshine-{state}-{size}.png")
+        save_ico(IMG / f"sunshine-{state}.ico", TRAY_ICO_SIZES, state)
+
+    tile(1024).save(MACOS / "build" / "sunshine.icns")
+    tile(256).save(ROOT / "gh-pages-template" / "assets" / "img" / "navbar-avatar.png")
+    tile(1080).save(BRANDING / "ms-store" / "box-art.png")
+    poster().save(BRANDING / "ms-store" / "poster-art.png")
+    for path in (BRANDING / "solstice_logo_dark.png", SITE / "solstice_logo_dark.png"):
+        wordmark(PAPER).save(path)
+    wordmark(NIGHT).save(BRANDING / "solstice_logo_light.png")
