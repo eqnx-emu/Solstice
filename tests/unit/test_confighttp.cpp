@@ -107,6 +107,7 @@ protected:
   std::string saved_password;
   std::string saved_salt;
   std::string saved_locale;
+  std::string saved_credentials_file;
   std::vector<std::string> saved_csrf_allowed_origins;
   std::filesystem::path test_web_dir;
   std::filesystem::path cert_file;
@@ -134,6 +135,7 @@ protected:
     saved_password = config::sunshine.password;
     saved_salt = config::sunshine.salt;
     saved_locale = config::sunshine.locale;
+    saved_credentials_file = config::sunshine.credentials_file;
     saved_csrf_allowed_origins = config::sunshine.csrf_allowed_origins;
 
     // Set up test credentials
@@ -155,6 +157,7 @@ protected:
     // Create test web directory in temp
     test_web_dir = std::filesystem::temp_directory_path() / "sunshine_test_confighttp";  // NOSONAR(cpp:S5443): safe for tests
     std::filesystem::create_directories(test_web_dir / "web");
+    config::sunshine.credentials_file = (test_web_dir / "credentials.json").string();
     confighttp::set_portal_token_path_provider_for_testing([this]() {
       return test_web_dir / "portal_token";
     });
@@ -333,6 +336,8 @@ protected:
       confighttp::browseDirectory(response, request);
     };
 
+    server->resource["^/password-test$"]["POST"] = confighttp::savePassword;
+    server->resource["^/logout-test$"]["POST"] = confighttp::logout;
     server->resource["^/virtual-input-status-test$"]["GET"] = confighttp::getVirtualInputStatus;
     server->resource["^/virtual-input-license-test$"]["GET"] = confighttp::getVirtualInputLicense;
     server->resource["^/virtual-input-license-test$"]["POST"] = confighttp::updateVirtualInputLicense;
@@ -383,6 +388,7 @@ protected:
     config::sunshine.password = saved_password;
     config::sunshine.salt = saved_salt;
     config::sunshine.locale = saved_locale;
+    config::sunshine.credentials_file = saved_credentials_file;
     config::sunshine.csrf_allowed_origins = saved_csrf_allowed_origins;
     nvhttp::expire_pair_sessions(std::chrono::steady_clock::time_point::max());
 
@@ -399,6 +405,36 @@ protected:
 
   static std::string create_auth_header(const std::string &username, const std::string &password) {
     return "Basic " + SimpleWeb::Crypto::Base64::encode(username + ":" + password);
+  }
+
+  /**
+   * @brief Get the `name=value` part of the cookie set by a response.
+   *
+   * @param response Response that may set the saved login cookie.
+   * @return Cookie to send back, or an empty string when the response sets none.
+   */
+  static std::string get_cookie(const std::shared_ptr<SimpleWeb::Client<SimpleWeb::HTTPS>::Response> &response) {
+    const auto cookie = response->header.find("Set-Cookie");
+    return cookie == response->header.end() ? "" : cookie->second.substr(0, cookie->second.find(';'));
+  }
+
+  /**
+   * @brief Open a page with the test credentials, as a browser does after its login window.
+   *
+   * @return Cookie that keeps the login.
+   */
+  std::string sign_in() const {
+    return get_cookie(client->request("GET", "/page-test", "", {{"Authorization", create_auth_header("testuser", "testpass")}, {"Sec-Fetch-Mode", "navigate"}}));
+  }
+
+  /**
+   * @brief Request an authenticated route with only a cookie.
+   *
+   * @param cookie Cookie to send.
+   * @return HTTP status code.
+   */
+  std::string status_with(const std::string &cookie) const {
+    return client->request("GET", "/auth-test", "", {{"Cookie", cookie}})->status_code;
   }
 
   /**
@@ -831,6 +867,108 @@ TEST_F(ConfigHttpTest, AuthenticateCaseInsensitiveUsername) {
 }
 
 // Test: confighttp::send_unauthorized() sends proper 401 response
+TEST_F(ConfigHttpTest, SavedLoginReplacesCredentials) {
+  const auto response = client->request("GET", "/page-test", "", {{"Authorization", create_auth_header("testuser", "testpass")}, {"Sec-Fetch-Mode", "navigate"}});
+  const auto cookie = response->header.find("Set-Cookie");
+  ASSERT_NE(cookie, response->header.end());
+  EXPECT_TRUE(cookie->second.starts_with("__Host-solstice-"));
+  EXPECT_TRUE(cookie->second.ends_with("; Max-Age=34560000; Path=/; Secure; HttpOnly; SameSite=Strict"));
+
+  const auto saved = get_cookie(response);
+  EXPECT_EQ(status_with("other=1; " + saved), "200 OK");
+  EXPECT_EQ(status_with(saved + "x"), "401 Unauthorized");
+  EXPECT_EQ(status_with("other=1"), "401 Unauthorized");
+
+  // The host keeps only a hash of the token
+  std::ifstream file(config::sunshine.credentials_file + ".sessions");
+  const std::string content {std::istreambuf_iterator<char>(file), {}};
+  EXPECT_FALSE(content.empty());
+  EXPECT_EQ(content.find(saved.substr(saved.find('=') + 1)), std::string::npos);
+}
+
+TEST_F(ConfigHttpTest, SavedLoginIsRenewedWithUse) {
+  const auto cookie = sign_in();
+  const auto response = client->request("GET", "/page-test", "", {{"Cookie", cookie}, {"Sec-Fetch-Mode", "navigate"}});
+  EXPECT_EQ(response->status_code, "200 OK");
+  EXPECT_EQ(get_cookie(response), cookie);
+}
+
+TEST_F(ConfigHttpTest, SavedLoginExpires) {
+  const auto cookie = sign_in();
+  const auto path = config::sunshine.credentials_file + ".sessions";
+  nlohmann::json logins;
+  std::ifstream(path) >> logins;
+  for (auto &expiration : logins) {
+    expiration = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count() - 1;
+  }
+  std::ofstream(path) << logins;
+  EXPECT_EQ(status_with(cookie), "401 Unauthorized");
+}
+
+TEST_F(ConfigHttpTest, SavedLoginSurvivesOnlyAValidFile) {
+  const auto cookie = sign_in();
+  std::ofstream(config::sunshine.credentials_file + ".sessions") << "{";
+  EXPECT_EQ(status_with(cookie), "401 Unauthorized");
+  EXPECT_EQ(status_with(sign_in()), "200 OK");
+}
+
+TEST_F(ConfigHttpTest, SavedLoginIsNotSentWhenItCannotBeWritten) {
+  config::sunshine.credentials_file = (test_web_dir / "missing" / "credentials.json").string();
+  EXPECT_TRUE(sign_in().ends_with('='));
+}
+
+TEST_F(ConfigHttpTest, ScriptsWithCredentialsGetNoSavedLogin) {
+  const auto response = client->request("GET", "/page-test", "", {{"Authorization", create_auth_header("testuser", "testpass")}});
+  EXPECT_EQ(response->status_code, "200 OK");
+  EXPECT_EQ(get_cookie(response), "");
+}
+
+TEST_F(ConfigHttpTest, NetworkRestrictionComesBeforeSavedLogin) {
+  const auto cookie = sign_in();
+  const auto allowed = std::exchange(http::origin_web_ui_allowed, static_cast<net::net_e>(-1));
+  const auto status = status_with(cookie);
+  http::origin_web_ui_allowed = allowed;
+  EXPECT_EQ(status, "403 Forbidden");
+}
+
+TEST_F(ConfigHttpTest, LogoutForgetsOnlyThisBrowser) {
+  const auto cookie = sign_in();
+  const auto other = sign_in();
+  const auto response = client->request("POST", "/logout-test", "", {{"Cookie", cookie}});
+  EXPECT_EQ(response->status_code, "401 Unauthorized");
+  EXPECT_NE(response->header.find("WWW-Authenticate"), response->header.end());
+  EXPECT_NE(response->header.find("Set-Cookie")->second.find("=; Max-Age=0;"), std::string::npos);
+
+  EXPECT_EQ(status_with(cookie), "401 Unauthorized");
+  EXPECT_EQ(status_with(other), "200 OK");
+  EXPECT_EQ(client->request("POST", "/logout-test", "", {{"Cookie", cookie}})->header.count("Set-Cookie"), 0);
+}
+
+TEST_F(ConfigHttpTest, NewPasswordKeepsOnlyThisBrowser) {
+  const auto cookie = sign_in();
+  const auto other = sign_in();
+  const auto response = client->request("POST", "/password-test", R"({"currentUsername":"testuser","currentPassword":"testpass","newPassword":"new","confirmNewPassword":"new"})", {{"Cookie", cookie}, {"Content-Type", "application/json"}});
+  EXPECT_EQ(response->status_code, "200 OK");
+
+  EXPECT_EQ(status_with(cookie), "401 Unauthorized");
+  EXPECT_EQ(status_with(other), "401 Unauthorized");
+  EXPECT_EQ(status_with(get_cookie(response)), "200 OK");
+}
+
+TEST_F(ConfigHttpTest, NewAccountIsSignedIn) {
+  config::sunshine.username.clear();
+  const auto response = client->request("POST", "/password-test", R"({"newUsername":"new","newPassword":"new","confirmNewPassword":"new"})", {{"Content-Type", "application/json"}});
+  EXPECT_EQ(response->status_code, "200 OK");
+  EXPECT_EQ(status_with(get_cookie(response)), "200 OK");
+}
+
+TEST_F(ConfigHttpTest, SavedLoginUsesItsOwnCsrfToken) {
+  const auto cookie = sign_in();
+  const auto token = nlohmann::json::parse(client->request("GET", "/csrf-token-test", "", {{"Cookie", cookie}})->content.string())["csrf_token"].get<std::string>();
+  EXPECT_EQ(client->request("POST", "/csrf-validate-test", "", {{"Cookie", cookie}, {"Origin", "https://example.com"}})->status_code, "400 Bad Request");
+  EXPECT_EQ(client->request("POST", "/csrf-validate-test", "", {{"Cookie", cookie}, {"Origin", "https://example.com"}, {"X-CSRF-Token", token}})->status_code, "200 OK");
+}
+
 TEST_F(ConfigHttpTest, SendUnauthorizedResponse) {
   const auto response = client->request("GET", "/unauthorized-test");
   ASSERT_EQ(response->status_code, "401 Unauthorized");
