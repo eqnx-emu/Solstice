@@ -1,6 +1,6 @@
 /**
  * @file tests/unit/platform/windows/test_misc.cpp
- * @brief Tests for Windows thread priority mapping.
+ * @brief Tests for Windows platform helpers.
  */
 
 // test includes
@@ -9,6 +9,8 @@
 #ifdef _WIN32
   // standard includes
   #include <array>
+  #include <filesystem>
+  #include <fstream>
   #include <utility>
 
   // platform includes
@@ -38,5 +40,15 @@ TEST(WindowsThreadPriorityTest, MapsEveryPriorityAndIgnoresUnknownValues) {
   }
   platf::adjust_thread_priority(static_cast<platf::thread_priority_e>(-1));
   EXPECT_EQ(GetThreadPriority(thread), THREAD_PRIORITY_HIGHEST);
+}
+
+TEST(WindowsUserPictureTest, FindsAnImageFileOfTheSignedInUser) {
+  const auto picture = platf::get_user_picture();
+  if (picture.empty()) {
+    GTEST_SKIP() << "This account has no picture";
+  }
+  std::ifstream in(std::filesystem::path(std::u8string(picture.begin(), picture.end())), std::ios::binary);
+  const auto first = in.get();
+  EXPECT_TRUE(first == 0xFF || first == 0x89) << "Not a JPEG or PNG file";
 }
 #endif
