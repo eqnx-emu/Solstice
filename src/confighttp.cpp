@@ -1812,6 +1812,31 @@ namespace confighttp {
   }
 
   /**
+   * @brief Forget the saved login of this browser.
+   *
+   * The response to a signed-in browser is always 401, so that it also drops the credentials it holds in memory.
+   * Other services on this host share the cookie, but a browser does not let their pages send JSON here.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/logout|:| POST|:| null}
+   */
+  void logout(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    web_session::remove(get_session_token(request));
+    send_unauthorized(response, request, session_cookie({}));
+  }
+
+  /**
    * @brief Update existing credentials.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1890,27 +1915,6 @@ namespace confighttp {
       BOOST_LOG(warning) << "SavePassword: "sv << e.what();
       bad_request(response, e.what());
     }
-  }
-
-  /**
-   * @brief Forget the saved login of this browser.
-   *
-   * The response is always 401, so that the browser also drops the credentials it holds in memory.
-   *
-   * @param response The HTTP response object.
-   * @param request The HTTP request object.
-   *
-   * @api_examples{/api/logout|:| POST|:| null}
-   */
-  void logout(const resp_https_t &response, const req_https_t &request) {
-    if (!authenticate(response, request)) {
-      return;
-    }
-
-    print_req(request);
-
-    web_session::remove(get_session_token(request));
-    send_unauthorized(response, request, session_cookie({}));
   }
 
   /**

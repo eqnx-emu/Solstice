@@ -934,14 +934,17 @@ TEST_F(ConfigHttpTest, NetworkRestrictionComesBeforeSavedLogin) {
 TEST_F(ConfigHttpTest, LogoutForgetsOnlyThisBrowser) {
   const auto cookie = sign_in();
   const auto other = sign_in();
-  const auto response = client->request("POST", "/logout-test", "", {{"Cookie", cookie}});
+  EXPECT_EQ(client->request("POST", "/logout-test", "", {{"Cookie", cookie}, {"Content-Type", "text/plain"}})->status_code, "400 Bad Request");
+  EXPECT_EQ(status_with(cookie), "200 OK");
+
+  const auto response = client->request("POST", "/logout-test", "", {{"Cookie", cookie}, {"Content-Type", "application/json"}});
   EXPECT_EQ(response->status_code, "401 Unauthorized");
   EXPECT_NE(response->header.find("WWW-Authenticate"), response->header.end());
   EXPECT_NE(response->header.find("Set-Cookie")->second.find("=; Max-Age=0;"), std::string::npos);
 
   EXPECT_EQ(status_with(cookie), "401 Unauthorized");
   EXPECT_EQ(status_with(other), "200 OK");
-  EXPECT_EQ(client->request("POST", "/logout-test", "", {{"Cookie", cookie}})->header.count("Set-Cookie"), 0);
+  EXPECT_EQ(client->request("POST", "/logout-test", "", {{"Cookie", cookie}, {"Content-Type", "application/json"}})->header.count("Set-Cookie"), 0);
 }
 
 TEST_F(ConfigHttpTest, NewPasswordKeepsOnlyThisBrowser) {
