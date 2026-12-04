@@ -1202,6 +1202,58 @@ TEST_F(ConfigHttpTest, CSRFSameOriginExemptionWithReferer) {
   ASSERT_EQ(body, "csrf-valid");
 }
 
+// Test: CSRF exemption when the page was opened by the address that received the connection
+TEST_F(ConfigHttpTest, CSRFOwnAddressExemption) {
+  config::sunshine.csrf_allowed_origins.clear();
+  SimpleWeb::Client<SimpleWeb::HTTPS> ip_client(std::format("127.0.0.1:{}", port), false);
+
+  const auto status = [&](const std::string &header, const std::string &value) {
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+    headers.emplace(header, value);
+    return ip_client.request("POST", "/csrf-validate-test", "", headers)->status_code;
+  };
+
+  EXPECT_EQ(status("Origin", std::format("https://127.0.0.1:{}", port)), "200 OK");
+  EXPECT_EQ(status("Referer", std::format("https://127.0.0.1:{}/config", port)), "200 OK");
+  EXPECT_EQ(status("Origin", std::format("https://127.0.0.2:{}", port)), "400 Bad Request");
+  EXPECT_EQ(status("Origin", std::format("https://evil.example:{}", port)), "400 Bad Request");
+}
+
+TEST(ConfigHttpOwnAddressTest, MatchesOnlyTheExactAddressAndPort) {
+  const boost::asio::ip::tcp::endpoint endpoint {boost::asio::ip::make_address("192.168.0.10"), 4799};
+
+  EXPECT_TRUE(confighttp::is_own_address("https://192.168.0.10:4799", endpoint));
+  EXPECT_TRUE(confighttp::is_own_address("https://192.168.0.10:4799/config", endpoint));
+
+  for (const auto url : {
+         "",
+         "null",
+         "http://192.168.0.10:4799",
+         "https://192.168.0.10",
+         "https://192.168.0.10:4798",
+         "https://192.168.0.10:47990",
+         "https://192.168.0.100:4799",
+         "https://192.168.0.1:4799",
+         "https://192.168.0.10:4799@evil.example",
+         "https://192.168.0.10.evil.example:4799",
+         "https://evil.example:4799",
+         "https://evil.example/https://192.168.0.10:4799",
+       }) {
+    EXPECT_FALSE(confighttp::is_own_address(url, endpoint)) << url;
+  }
+}
+
+TEST(ConfigHttpOwnAddressTest, SupportsIPv6) {
+  const boost::asio::ip::tcp::endpoint ipv6 {boost::asio::ip::make_address("fd00::10"), 47990};
+  EXPECT_TRUE(confighttp::is_own_address("https://[fd00::10]:47990", ipv6));
+  EXPECT_FALSE(confighttp::is_own_address("https://[fd00::1]:47990", ipv6));
+  EXPECT_FALSE(confighttp::is_own_address("https://fd00::10:47990", ipv6));
+
+  const boost::asio::ip::tcp::endpoint mapped {boost::asio::ip::make_address("::ffff:192.168.0.10"), 47990};
+  EXPECT_TRUE(confighttp::is_own_address("https://192.168.0.10:47990", mapped));
+}
+
 // Test: confighttp::getPage() serves HTML with authentication
 TEST_F(ConfigHttpTest, GetPageWithAuth) {
   SimpleWeb::CaseInsensitiveMultimap headers;
