@@ -649,7 +649,7 @@
     "new_creds": "Novas credenciais",
     "new_username_desc": "Se não for especificado, o nome de usuário não será alterado",
     "password_change": "Conta",
-    "password_change_desc": "O usuário e a senha desta página. Depois de mudar, entre de novo.",
+    "password_change_desc": "O usuário e a senha desta página.",
     "success_msg": "A senha foi alterada com sucesso! Esta página será recarregada em breve e seu navegador solicitará as novas credenciais."
   },
   "pin": {
@@ -784,7 +784,7 @@
     "virtual_gamepad_licensed_all_desc": "O Virtual HID Driver está instalado, licenciado e pronto. Solstice irá preferir ele para suporte completo de entrada virtual e manter ViGEmBus disponível como um fallback limitado.",
     "virtual_gamepad_licensed_desc": "O Virtual HID Driver está instalado, licenciado e pronto para suporte completo à entrada virtual.",
     "virtual_gamepad_macos_desc": "O Corretor HID Virtual cria o Xbox, PlayStation, Nintendo Switch Pro e Controles Genéricos no macOS. Instale o corretor separado e ative sua licença de máquina para usar a entrada do controlador.",
-    "virtual_gamepad_none_desc": "Eulação do gamepad virtual está desativada na configuração Inter.",
+    "virtual_gamepad_none_desc": "Os controles estão desativados na Configuração, em Entrada.",
     "virtual_gamepad_unset_desc": "Escolha quais diretores de controle virtuais do Windows Solstice podem usar. O Virtual HID Driver é uma atualização paga opcional. O ViGEmBus tem recursos limitados e chegou ao fim da vida.",
     "virtual_gamepad_vigembus_desc": "Solstice está usando ViGEmBus para uma emulação limitada do Xbox 360 e DualShock 4 e SendInput para teclado e mouse. ViGEmBus chegou ao fim da vida. Considere atualizar para o Virtual HID Driver para uma entrada virtual mais ampla, com suporte ativo.",
     "virtualhid_benefit_features": "Movimento, touchpad, luzes e gatilhos adaptáveis, quando existirem.",

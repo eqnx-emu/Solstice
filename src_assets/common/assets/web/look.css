@@ -80,6 +80,9 @@ h2 + .sx-hint { margin-top: 6px }
 .alert, .sx-callout { padding: 16px 20px; margin: 0 } .alert.my-4 { margin: 0 !important } .alert ul { margin-block: 8px }
 .sx-pin-input { width: 160px; font: 900 48px/1 var(--head); letter-spacing: .08em; text-align: center } .sx-pin-inline { width: 150px; padding-block: 2px }
 .sx-pick { display: flex; align-items: center; gap: 16px; padding: 14px 0; border-bottom: 2px solid var(--rule); cursor: pointer }
+.markdown-body { overflow-wrap: anywhere } .markdown-body img { max-width: 100% }
+/* A message must not cover the buttons that save. */
+body:has(.floor-stick) .notification-container { bottom: 110px }
 .sx-dashed { border-top: 2px solid var(--rule) } .sx-dashed .p-3 { padding: 18px 0 !important }
 legend { float: none }
 
@@ -163,7 +166,8 @@ input[type=radio] { width: 26px; height: 26px; flex: none; appearance: none; bor
 .virtualhid-license-stats { padding: 0 } dl, dt, dd { margin: 0 } dd { font: 900 26px/1.1 var(--head) }
 .virtualhid-license-toolbar { display: flex; flex-wrap: wrap; gap: 12px } .virtualhid-license-input { max-width: 620px }
 .driver-release-state { display: flex; align-items: center; gap: 6px }
-.driver-release-detail { display: block }
+.driver-release-detail { display: block } .driver-release-spinning { animation: spin 1s linear infinite } @keyframes spin { to { transform: rotate(1turn) } }
+.status-icon-success, .driver-release-current { color: var(--ok) } .status-icon-warning, .driver-release-outdated { color: var(--warn) } .status-icon-danger { color: var(--err) }
 .sx-chip-group { display: flex } .sx-chip { padding: 6px 14px; border: 1px solid var(--i); margin-right: -1px; background: none; color: inherit }
 .troubleshooting-logs { position: relative; max-height: 460px; overflow: auto; padding: 20px; background: var(--l); color: var(--i) } .troubleshooting-logs pre { white-space: pre-wrap; overflow: visible }
 .log-nav-overlay { position: sticky; top: 0; float: right; z-index: 1 } .log-nav-btn { padding: 6px; border: 0; background: var(--w); color: var(--i) } .log-nav-btn:disabled svg { opacity: .4 }
@@ -175,10 +179,16 @@ input[type=radio] { width: 26px; height: 26px; flex: none; appearance: none; bor
 .modal-header { padding: 22px 28px 14px; border-bottom: 3px solid var(--i) } .modal-body { padding: 24px 28px } .modal-footer { gap: 12px; padding: 14px 28px; border: 0 } .modal-footer > * { margin: 0 }
 .sx-edit-section { padding-bottom: 32px } .sx-edit-section > h3 { padding-bottom: 8px; border-bottom: 3px solid var(--i) } summary { font: 700 22px/1.2 var(--head); cursor: pointer }
 .list-group { --bs-list-group-bg: none; --bs-list-group-color: var(--i); --bs-list-group-border-color: var(--rule); --bs-list-group-action-color: var(--i); --bs-list-group-action-hover-bg: var(--l); --bs-list-group-action-hover-color: var(--i); --bs-list-group-active-bg: var(--i); --bs-list-group-active-color: var(--w) } .list-group .text-warning { color: inherit !important }
+.cover-results.busy { cursor: wait } .cover-results.busy .cover-choice { pointer-events: none }
 .cover-choice { border: 0; background: none; color: inherit } .cover-choice img { width: 100% } .cover-results .cover-choice:only-child { display: none }
 
 /* Featured */
 .btn-group { flex-wrap: wrap } .featured-app-card { border-top: 3px solid var(--i) !important; padding-top: 16px } .featured-app-icon { display: none } .card-title { font-size: 34px }
+.featured-app-card { min-width: 0 } .screenshots-scroll { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px }
+.screenshot-thumbnail-button { flex: none; padding: 0; border: 0; background: none } .screenshot-thumbnail { display: block; height: 120px; max-width: 200px; object-fit: cover }
+.screenshot-modal { position: fixed; inset: 0; z-index: 1060; display: grid; place-items: center; background: #08070ef2 } .screenshot-modal img { max-width: calc(100vw - 32px); max-height: calc(100vh - 140px) }
+.screenshot-modal :is(.screenshot-close, .screenshot-nav, .screenshot-counter) { position: fixed; z-index: 1; color: #f5f3fa; --i: #f5f3fa } .screenshot-close { top: 20px; right: 20px }
+.screenshot-nav { bottom: 14px; padding: 8px; border: 0; background: none } .screenshot-nav-prev { left: 20px } .screenshot-nav-next { right: 20px } .screenshot-counter { bottom: 26px; left: 50%; transform: translateX(-50%) }
 .gate { flex: 1; display: grid; grid-template-columns: 1fr minmax(440px, 42%) }
 .gate-wall, .gate-form { display: flex; flex-direction: column; justify-content: center; gap: 20px; padding: 32px var(--side) 48px }
 .gate-wall { position: relative; padding-right: 32px; align-items: flex-start; overflow: hidden; background: var(--band); color: var(--bi); --i: var(--bi); --w: var(--band); --l: var(--band) }
