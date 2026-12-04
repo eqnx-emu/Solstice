@@ -54,6 +54,14 @@ namespace confighttp {
   bool check_content_type(const resp_https_t &response, const req_https_t &request, const std::string_view &contentType);
   std::string generate_csrf_token(const std::string &client_id);
   /**
+   * @brief Check whether a URL points at the socket address that received the connection.
+   *
+   * @param url Origin or Referer header value.
+   * @param endpoint Local endpoint of the connection.
+   * @return True when the scheme, IP address, and port are exactly those of the endpoint.
+   */
+  bool is_own_address(std::string_view url, const boost::asio::ip::tcp::endpoint &endpoint);
+  /**
    * @brief Validate CSRF token.
    *
    * @param response HTTP response object to populate.

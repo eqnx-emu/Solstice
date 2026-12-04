@@ -844,6 +844,11 @@ namespace confighttp {
     return true;
   }
 
+  bool is_own_address(std::string_view url, const boost::asio::ip::tcp::endpoint &endpoint) {
+    const auto own_origin = std::format("https://{}:{}", net::addr_to_url_escaped_string(endpoint.address()), endpoint.port());
+    return url.starts_with(own_origin) && (url.size() == own_origin.size() || url[own_origin.size()] == '/');
+  }
+
   /**
    * @brief Validate CSRF token.
    */
@@ -882,9 +887,16 @@ namespace confighttp {
       return true;
     }
 
+    const std::string_view blocked_origin = (origin_it != request->header.end()) ? origin_it->second : referer_it->second;
+
+    // The page was opened by this host's IP address. Compare with the socket, not the Host header:
+    // a malicious domain that resolves to this host controls the Host header.
+    if (is_own_address(blocked_origin, request->local_endpoint())) {
+      return true;
+    }
+
     // A browser-like request arrived with an Origin/Referer that doesn't match an allowed origin.
     // Require a CSRF token.
-    const std::string_view blocked_origin = (origin_it != request->header.end()) ? origin_it->second : referer_it->second;
     // Extract token from X-CSRF-Token header
     const auto header_it = request->header.find("X-CSRF-Token");
     if (header_it == request->header.end()) {
