@@ -1,15 +1,13 @@
 <template>
   <Navbar-Simple></Navbar-Simple>
   <Notification></Notification>
-  <div class="sx-center">
-    <main id="content">
-      <div>
+  <main id="content" class="gate">
+      <section class="gate-wall">
         <h1>{{ $t('welcome.greeting') }}</h1>
-        <p class="sx-hint mt-2">{{ $t('welcome.create_creds') }}</p>
-      </div>
-      <div class="sx-callout">{{ $t('welcome.create_creds_alert') }}</div>
-      <form @submit.prevent="save" class="sx-panel">
-        <div class="sx-panel-body">
+        <p>{{ $t('welcome.create_creds') }}</p>
+      </section>
+      <form @submit.prevent="save" class="gate-form">
+        <div>
           <div class="mb-3">
             <label for="usernameInput" class="form-label">{{ $t('_common.username') }}</label>
             <input type="text" class="form-control" id="usernameInput" autocomplete="username"
@@ -19,6 +17,7 @@
             <label for="passwordInput" class="form-label">{{ $t('_common.password') }}</label>
             <input type="password" class="form-control" id="passwordInput" autocomplete="new-password"
               v-model="passwordData.newPassword" required />
+            <div class="form-text">{{ $t('welcome.create_creds_alert') }}</div>
           </div>
           <div class="mb-3">
             <label for="confirmPasswordInput" class="form-label">{{ $t('welcome.confirm_password') }}</label>
@@ -34,9 +33,8 @@
           </div>
         </div>
       </form>
-      <Resource-Card></Resource-Card>
-    </main>
-  </div>
+  </main>
+  <Resource-Card></Resource-Card>
 </template>
 
 <script>

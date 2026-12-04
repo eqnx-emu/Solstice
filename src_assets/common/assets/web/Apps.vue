@@ -46,36 +46,32 @@
     <p v-if="steamImport.summary" class="sx-hint" role="status">{{ steamImport.summary }}</p>
 
     <!-- Apps list -->
-    <section v-if="displayedApps.length > 0" :aria-label="$t('apps.applications_title')">
-      <ul class="sx-app-grid">
-        <li class="sx-app-tile" v-for="{ app, index } in displayedApps" :key="index">
-          <button type="button" class="sx-app-poster" @click="editApp(index)"
-                  :aria-label="$t('apps.edit') + ': ' + app.name">
-            <img v-if="app['image-path']" :src="'/api/covers/' + index" alt="" @error="handleImageError" />
-            <span class="sx-app-poster-initial" aria-hidden="true">{{ app.name.charAt(0).toUpperCase() }}</span>
-          </button>
-          <div class="sx-app-tile-actions">
-            <button type="button" class="sx-app-tile-btn" @click="editApp(index)"
-                    :aria-label="$t('apps.edit') + ': ' + app.name" :title="$t('apps.edit')">
-              <pencil :size="16" class="icon"></pencil>
-            </button>
-            <button type="button" class="sx-app-tile-btn sx-app-tile-btn-danger" @click="showDeleteModal(index)"
-                    :aria-label="$t('apps.delete') + ': ' + app.name" :title="$t('apps.delete')">
-              <trash-2 :size="16" class="icon"></trash-2>
-            </button>
-          </div>
-          <div class="sx-app-tile-body">
-            <p class="sx-app-tile-name" :title="app.name">{{ app.name }}</p>
-            <p class="sx-app-cmd" v-if="app.cmd" :title="app.cmd">{{ app.cmd }}</p>
-            <p class="sx-app-cmd" v-else-if="app.detached && app.detached.length" :title="app.detached[0]">{{ app.detached[0] }}</p>
-            <div class="sx-app-tile-tags">
-              <span v-if="app.elevated" class="sx-tag">{{ $t('apps.badge_admin') }}</span>
-              <span v-if="app.detached && app.detached.length" class="sx-tag">{{ $t('apps.badge_detached') }}</span>
-              <span v-if="app['prep-cmd'] && app['prep-cmd'].length" class="sx-tag">{{ $t('apps.badge_app_prep') }}</span>
-              <span v-if="app['exclude-global-prep-cmd']" class="sx-tag">{{ $t('apps.badge_no_global_prep') }}</span>
-              <span v-if="app['auto-detach']" class="sx-tag">{{ $t('apps.badge_auto_detach') }}</span>
-              <span v-if="appGamepadLabel(app)" class="sx-tag">{{ $t(appGamepadLabel(app)) }}</span>
-              <span v-if="appVirtualDisplayLabel(app)" class="sx-tag">{{ $t(appVirtualDisplayLabel(app)) }}</span>
+    <section v-if="displayedApps.length > 0" class="stage" :aria-label="$t('apps.applications_title')">
+      <ul class="shelf" @keydown.down.prevent="step(1)" @keydown.up.prevent="step(-1)">
+        <li v-for="{ app, index } in displayedApps" :key="index" :class="{ on: index === current }">
+          <button type="button" class="shelf-name" :aria-pressed="index === current" @focus="selected = index"
+                  @click="selected = index">{{ app.name }}</button>
+          <div class="spot" v-if="index === current">
+            <span class="cover"><span aria-hidden="true">{{ app.name.charAt(0).toUpperCase() }}</span>
+              <img v-if="app['image-path']" :src="'/api/covers/' + index" alt="" @error="handleImageError"/>
+            </span>
+            <div class="spot-text">
+              <p class="sx-mono" v-if="app.cmd">{{ app.cmd }}</p>
+              <p class="sx-mono" v-else-if="app.detached && app.detached.length">{{ app.detached[0] }}</p>
+              <p v-else>{{ $t('apps.desktop_desc') }}</p>
+              <ul class="facts">
+                <li v-if="app.elevated">{{ $t('apps.badge_admin') }}</li>
+                <li v-if="app.detached && app.detached.length">{{ $t('apps.badge_detached') }}</li>
+                <li v-if="app['prep-cmd'] && app['prep-cmd'].length">{{ $t('apps.badge_app_prep') }}</li>
+                <li v-if="app['exclude-global-prep-cmd']">{{ $t('apps.badge_no_global_prep') }}</li>
+                <li v-if="app['auto-detach']">{{ $t('apps.badge_auto_detach') }}</li>
+                <li v-if="appGamepadLabel(app)">{{ $t(appGamepadLabel(app)) }}</li>
+                <li v-if="appVirtualDisplayLabel(app)">{{ $t(appVirtualDisplayLabel(app)) }}</li>
+              </ul>
+              <div class="d-flex flex-wrap gap-2">
+                <button type="button" class="btn btn-primary" @click="editApp(index)">{{ $t('apps.edit') }}</button>
+                <button type="button" class="btn btn-sx-danger" @click="showDeleteModal(index)">{{ $t('apps.delete') }}</button>
+              </div>
             </div>
           </div>
         </li>
@@ -250,7 +246,7 @@
                 <button class="btn btn-secondary btn-sm ms-2" @click="browseDetached(i)">
                   <folder-open :size="14" class="icon"></folder-open>
                 </button>
-                <button class="btn btn-danger btn-sm ms-2" @click="editForm.detached.splice(i,1)">
+                <button class="btn btn-danger btn-sm ms-2" @click="deleteDetached(i)">
                   <trash-2 :size="16" class="icon"></trash-2>
                 </button>
                 <button class="btn btn-success btn-sm ms-2" @click="addDetached">
@@ -769,6 +765,7 @@
         searchQuery: "",
         sortMode: "default",
         deleteTarget: null,
+        selected: 0,
         version: null,
         githubVersion: null,
       };
@@ -816,6 +813,9 @@
         }
 
         return list;
+      },
+      current() {
+        return this.displayedApps.some(({ index }) => index === this.selected) ? this.selected : this.displayedApps[0]?.index;
       },
       sortModeLabel() {
         switch (this.sortMode) {
@@ -889,6 +889,10 @@
           return null;
         }
         return APP_VIRTUAL_DISPLAY_OPTIONS.find(option => option.value === app['virtual-display'])?.label ?? null;
+      },
+      step(by) {
+        const at = this.displayedApps.findIndex(({ index }) => index === this.current) + by;
+        this.$el.parentElement.querySelectorAll('.shelf-name')[at]?.focus();
       },
       newApp() {
         this.editForm = {
@@ -980,7 +984,13 @@
         this.editForm["prep-cmd"].push(template);
       },
       deletePrepCmd(index) {
+        const { do: start, undo } = this.editForm["prep-cmd"][index];
+        if ((start || undo) && !confirm(this.$t('_common.remove_confirm'))) return;
         this.editForm["prep-cmd"].splice(index, 1);
+      },
+      deleteDetached(index) {
+        if (this.editForm.detached[index] && !confirm(this.$t('_common.remove_confirm'))) return;
+        this.editForm.detached.splice(index, 1);
       },
       addDetached() {
         this.editForm.detached.push("");

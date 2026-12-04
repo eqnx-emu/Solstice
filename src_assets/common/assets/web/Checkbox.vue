@@ -115,12 +115,15 @@ const defValue = parsedDefaultPropValue ? "_common.enabled_def_cbox" : "_common.
         {{ $t(defValue) }}
       </div>
     </label>
-    <input type="checkbox"
+    <span class="switch">
+      <span aria-hidden="true">{{ $t(model === checkboxValues.truthy ? '_common.enabled' : '_common.disabled') }}</span>
+      <input type="checkbox"
            class="form-check-input"
            :id="props.id"
            v-model="model"
            :true-value="checkboxValues.truthy"
            :false-value="checkboxValues.falsy" />
+    </span>
     <div class="form-text" v-if="showDesc">
       {{ $t(descField) }}
       <slot></slot>

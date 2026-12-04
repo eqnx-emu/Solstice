@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, inject, ref, watch } from 'vue'
 import Checkbox from "../../Checkbox.vue";
 import VirtualKeyCodeSelect from '../VirtualKeyCodeSelect.vue'
 import { isValidVirtualKeyCode } from '../virtual_key_codes.js'
@@ -70,6 +70,7 @@ const props = defineProps({
 })
 
 const config = ref(props.config)
+const i18n = inject('i18n')
 const keybindingPairs = ref(parseKeybindings(config.value.keybindings))
 
 const vigembusGamepads = new Set(['auto', 'x360', 'ds4'])
@@ -94,6 +95,8 @@ function addKeybinding() {
  * @param {number} index Index of the row to remove.
  */
 function removeKeybinding(index) {
+  const { source, destination } = keybindingPairs.value[index]
+  if ((source || destination) && !confirm(i18n.t('_common.remove_confirm'))) return
   keybindingPairs.value.splice(index, 1)
 }
 
