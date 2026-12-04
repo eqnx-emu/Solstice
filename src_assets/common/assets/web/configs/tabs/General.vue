@@ -1,6 +1,6 @@
 <script setup>
 import Checkbox from '../../Checkbox.vue'
-import { ref } from 'vue'
+import { inject, ref } from 'vue'
 import {
   Play,
   Plus,
@@ -14,6 +14,7 @@ const props = defineProps({
   config: Object
 })
 const config = ref(props.config)
+const i18n = inject('i18n')
 
 function addCmd() {
   let template = {
@@ -28,6 +29,8 @@ function addCmd() {
 }
 
 function removeCmd(index) {
+  const { do: start, undo } = config.value.global_prep_cmd[index]
+  if ((start || undo) && !confirm(i18n.t('_common.remove_confirm'))) return
   config.value.global_prep_cmd.splice(index,1)
 }
 </script>
@@ -52,7 +55,7 @@ function removeCmd(index) {
         <option value="ko">한국어 (Korean)</option>
         <option value="pl">Polski (Polish)</option>
         <option value="pt">Português (Portuguese)</option>
-        <option value="pt_BR">Português, Brasileiro (Portuguese, Brazilian)</option>
+        <option value="pt_BR">Português (Brasil)</option>
         <option value="ru">Русский (Russian)</option>
         <option value="sv">svenska (Swedish)</option>
         <option value="tr">Türkçe (Turkish)</option>

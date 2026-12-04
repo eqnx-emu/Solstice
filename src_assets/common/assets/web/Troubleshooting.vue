@@ -1,14 +1,14 @@
 <template>
   <Navbar></Navbar>
   <main id="content" class="container sx-page">
-    <header class="d-flex flex-column gap-2">
-      <h1 class="mb-0">{{ $t('troubleshooting.troubleshooting') }}</h1>
-      <p class="sx-hint">{{ $t('troubleshooting.page_desc') }}</p>
+    <header class="sx-page-header">
+      <div><h1>{{ $t('troubleshooting.troubleshooting') }}</h1>
+      <p class="sx-hint">{{ $t('troubleshooting.page_desc') }}</p></div>
       <nav class="sx-jump" :aria-label="$t('troubleshooting.on_this_page')">
-        <a href="#actions">{{ $t('troubleshooting.actions') }}</a>
-        <a href="#virtualhid" v-if="platform === 'windows' || platform === 'macos'">{{ $t('troubleshooting.virtual_gamepad') }}</a>
-        <a href="#permissions" v-if="permissions.length || permissionError">{{ $t('troubleshooting.permissions_title') }}</a>
-        <a href="#logs">{{ $t('troubleshooting.logs') }}</a>
+        <RouterLink :to="{ hash: '#actions' }">{{ $t('troubleshooting.actions') }}</RouterLink>
+        <RouterLink :to="{ hash: '#virtualhid' }" v-if="platform === 'windows' || platform === 'macos'">{{ $t('troubleshooting.virtual_gamepad') }}</RouterLink>
+        <RouterLink :to="{ hash: '#permissions' }" v-if="permissions.length || permissionError">{{ $t('troubleshooting.permissions_title') }}</RouterLink>
+        <RouterLink :to="{ hash: '#logs' }">{{ $t('troubleshooting.logs') }}</RouterLink>
       </nav>
     </header>
     <div class="card my-4" v-if="permissions.length || permissionError">
@@ -171,8 +171,8 @@
               <tbody>
                 <tr v-if="showVirtualhid">
                   <th scope="row">{{ $t('troubleshooting.virtualhid_driver') }}</th>
-                  <td>{{ driverVersion(virtualhid) }}</td>
-                  <td>
+                  <td :data-label="$t('troubleshooting.driver_installed_version')">{{ driverVersion(virtualhid) }}</td>
+                  <td :data-label="$t('troubleshooting.driver_latest_version')">
                     <div class="driver-release-state"
                          :class="driverReleaseStateClass(virtualhid, virtualhidRelease)"
                          :title="driverReleaseStatusText(virtualhid, virtualhidRelease)"
@@ -189,8 +189,8 @@
                     </div>
                     <small class="driver-release-detail">{{ driverReleaseStatusText(virtualhid, virtualhidRelease) }}</small>
                   </td>
-                  <td>{{ virtualhid.supported_versions }}</td>
-                  <td>
+                  <td :data-label="$t('troubleshooting.driver_supported_versions')">{{ virtualhid.supported_versions }}</td>
+                  <td :data-label="$t('troubleshooting.driver_status')">
                     <span class="status-icon driver-status-icon" :class="driverStatusClass(virtualhid)"
                           :title="driverStatusText(virtualhid)">
                       <alert-circle v-if="!virtualhid.installed" :size="20" aria-hidden="true"></alert-circle>
@@ -211,15 +211,15 @@
                 </tr>
                 <tr id="vigembus" v-if="showVigembus">
                   <th scope="row">{{ $t('troubleshooting.vigembus_driver') }}</th>
-                  <td>{{ driverVersion(vigembus) }}</td>
-                  <td>
+                  <td :data-label="$t('troubleshooting.driver_installed_version')">{{ driverVersion(vigembus) }}</td>
+                  <td :data-label="$t('troubleshooting.driver_latest_version')">
                     <div class="driver-release-state driver-release-neutral">
                       <alert-circle :size="17"></alert-circle>
                       <span>{{ $t('troubleshooting.driver_release_eol') }}</span>
                     </div>
                   </td>
-                  <td>{{ vigembus.supported_versions }}</td>
-                  <td>
+                  <td :data-label="$t('troubleshooting.driver_supported_versions')">{{ vigembus.supported_versions }}</td>
+                  <td :data-label="$t('troubleshooting.driver_status')">
                     <span class="status-icon driver-status-icon" :class="driverStatusClass(vigembus)"
                           :title="driverStatusText(vigembus)">
                       <alert-circle v-if="!vigembus.installed" :size="20" aria-hidden="true"></alert-circle>
@@ -426,19 +426,19 @@
           <div class="troubleshooting-logs" ref="logsContainer">
             <div class="log-nav-overlay">
               <div class="log-nav-controls">
-                <button class="log-nav-btn" @click="scrollLogsTo('top')" title="Jump to Top">
+                <button class="log-nav-btn" @click="scrollLogsTo('top')" :title="$t('troubleshooting.logs_top')">
                   <chevrons-up :size="18" class="icon"></chevrons-up>
                 </button>
-                <button class="log-nav-btn" @click="navigateToLog('prev')" :disabled="!hasPrevLog" title="Previous Warning/Error">
+                <button class="log-nav-btn" @click="navigateToLog('prev')" :disabled="!hasPrevLog" :title="$t('troubleshooting.logs_previous')">
                   <chevron-up :size="18" class="icon"></chevron-up>
                 </button>
-                <button class="log-nav-btn" @click="navigateToLog('next')" :disabled="!hasNextLog" title="Next Warning/Error">
+                <button class="log-nav-btn" @click="navigateToLog('next')" :disabled="!hasNextLog" :title="$t('troubleshooting.logs_next')">
                   <chevron-down :size="18" class="icon"></chevron-down>
                 </button>
-                <button class="log-nav-btn" @click="scrollLogsTo('bottom')" title="Jump to Bottom">
+                <button class="log-nav-btn" @click="scrollLogsTo('bottom')" :title="$t('troubleshooting.logs_bottom')">
                   <chevrons-down :size="18" class="icon"></chevrons-down>
                 </button>
-                <button class="log-nav-btn" @click="copyLogs" title="Copy Logs">
+                <button class="log-nav-btn" @click="copyLogs" :title="$t('troubleshooting.logs_copy')">
                   <check :size="18" class="icon text-success" v-if="logsCopied"></check>
                   <copy :size="18" class="icon" v-else></copy>
                 </button>
@@ -709,7 +709,7 @@
 
           return this.parsedLogEntries
             .map((entry) => {
-              const safe = escapeHtml(entry.raw);
+              const safe = escapeHtml(entry.raw).replace(/^\[[^\]]+\]/, '<span class="log-time">$&</span>');
               const isSelected = entry.index === this.currentLogIndex;
               const selectedClass = isSelected ? ' log-entry-selected' : '';
               return `<span data-entry-index="${entry.index}" data-log-level="${entry.cssClass}" class="${entry.cssClass}${selectedClass}">${safe}</span>`;

@@ -34,23 +34,6 @@
       </RouterLink>
     </div>
 
-    <!-- Virtual gamepad broker status -->
-    <div class="alert my-4" :class="virtualInputNotice.alertClass" v-if="virtualInputNotice">
-      <div class="d-flex align-items-start gap-3 mb-3">
-        <alert-triangle v-if="virtualInputNotice.warning" :size="20" class="icon flex-shrink-0"></alert-triangle>
-        <info v-else :size="20" class="icon flex-shrink-0"></info>
-        <div>
-          <p class="mb-1"><strong>{{ $t(virtualInputNotice.title) }}</strong></p>
-          <p v-for="message in virtualInputNotice.messages" :key="message.key" class="mb-1">
-            {{ $t(message.key, message.params || {}) }}
-          </p>
-        </div>
-      </div>
-      <RouterLink class="btn btn-sx" :to="virtualInputNotice.to">
-        {{ $t(virtualInputNotice.action) }}
-      </RouterLink>
-    </div>
-
     <!-- Pending pairing request: the one action that cannot wait -->
     <section class="sx-panel sx-panel-highlight home-pairing" v-if="pendingPairings.length">
       <div class="sx-panel-head">
@@ -74,6 +57,23 @@
         </p>
       </form>
     </section>
+
+    <!-- Virtual gamepad broker status -->
+    <div class="alert my-4" :class="virtualInputNotice.alertClass" v-if="virtualInputNotice">
+      <div class="d-flex align-items-start gap-3 mb-3">
+        <alert-triangle v-if="virtualInputNotice.warning" :size="20" class="icon flex-shrink-0"></alert-triangle>
+        <info v-else :size="20" class="icon flex-shrink-0"></info>
+        <div>
+          <p class="mb-1"><strong>{{ $t(virtualInputNotice.title) }}</strong></p>
+          <p v-for="message in virtualInputNotice.messages" :key="message.key" class="mb-1">
+            {{ $t(message.key, message.params || {}) }}
+          </p>
+        </div>
+      </div>
+      <RouterLink class="btn btn-sx" :to="virtualInputNotice.to">
+        {{ $t(virtualInputNotice.action) }}
+      </RouterLink>
+    </div>
 
     <div class="sx-split">
       <section class="sx-panel sx-wide">
@@ -141,8 +141,8 @@
       </details>
     </section>
 
-    <Resource-Card :installed-version-not-stable="installedVersionNotStable"></Resource-Card>
   </main>
+  <Resource-Card :installed-version-not-stable="installedVersionNotStable"></Resource-Card>
 </template>
 
 <script>

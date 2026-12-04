@@ -37,8 +37,8 @@ namespace confighttp {
   void start();
 
   void print_req(const req_https_t &request);
-  void send_response(const resp_https_t &response, const nlohmann::json &output_tree);
-  void send_unauthorized(const resp_https_t &response, const req_https_t &request);
+  void send_response(const resp_https_t &response, const nlohmann::json &output_tree, SimpleWeb::CaseInsensitiveMultimap headers = {});
+  void send_unauthorized(const resp_https_t &response, const req_https_t &request, SimpleWeb::CaseInsensitiveMultimap headers = {});
   void send_redirect(const resp_https_t &response, const req_https_t &request, const char *path);
   bool authenticate(const resp_https_t &response, const req_https_t &request);
   void not_found(const resp_https_t &response, const std::string &error_message = "Not Found");
@@ -53,6 +53,14 @@ namespace confighttp {
    */
   bool check_content_type(const resp_https_t &response, const req_https_t &request, const std::string_view &contentType);
   std::string generate_csrf_token(const std::string &client_id);
+  /**
+   * @brief Check whether a URL points at the socket address that received the connection.
+   *
+   * @param url Origin or Referer header value.
+   * @param endpoint Local endpoint of the connection.
+   * @return True when the scheme, IP address, and port are exactly those of the endpoint.
+   */
+  bool is_own_address(std::string_view url, const boost::asio::ip::tcp::endpoint &endpoint);
   /**
    * @brief Validate CSRF token.
    *
@@ -91,6 +99,8 @@ namespace confighttp {
   void browseDirectory(const resp_https_t &response, const req_https_t &request);
   void getLocale(const resp_https_t &response, const req_https_t &request);
   void getCSRFToken(const resp_https_t &response, const req_https_t &request);
+  void savePassword(const resp_https_t &response, const req_https_t &request);
+  void logout(const resp_https_t &response, const req_https_t &request);
 
   /**
    * @brief List authenticated pairing requests awaiting operator approval.

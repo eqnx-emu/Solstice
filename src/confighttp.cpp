@@ -63,6 +63,7 @@
 #include "system_tray.h"
 #include "utility.h"
 #include "uuid.h"
+#include "web_session.h"
 
 using namespace std::literals;
 
@@ -572,7 +573,7 @@ namespace confighttp {
     BOOST_LOG(debug) << "DESTINATION :: "sv << request->path;
 
     for (auto &[name, val] : request->header) {
-      BOOST_LOG(debug) << name << " -- " << (name == "Authorization" ? "CREDENTIALS REDACTED" : val);
+      BOOST_LOG(debug) << name << " -- " << (boost::iequals(name, "Authorization") || boost::iequals(name, "Cookie") ? "CREDENTIALS REDACTED" : val);
     }
 
     BOOST_LOG(debug) << " [--] "sv;
@@ -588,9 +589,9 @@ namespace confighttp {
    * @brief Send a response.
    * @param response The HTTP response object.
    * @param output_tree The JSON tree to send.
+   * @param headers Additional headers to send.
    */
-  void send_response(const resp_https_t &response, const nlohmann::json &output_tree) {
-    SimpleWeb::CaseInsensitiveMultimap headers;
+  void send_response(const resp_https_t &response, const nlohmann::json &output_tree, SimpleWeb::CaseInsensitiveMultimap headers) {
     headers.emplace("Content-Type", "application/json");
     headers.emplace("X-Frame-Options", "DENY");
     headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
@@ -601,8 +602,9 @@ namespace confighttp {
    * @brief Send a 401 Unauthorized response.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
+   * @param headers Additional headers to send.
    */
-  void send_unauthorized(const resp_https_t &response, const req_https_t &request) {
+  void send_unauthorized(const resp_https_t &response, const req_https_t &request, SimpleWeb::CaseInsensitiveMultimap headers) {
     auto address = net::addr_to_normalized_string(request->remote_endpoint().address());
     BOOST_LOG(info) << "Web UI: ["sv << address << "] -- not authorized"sv;
 
@@ -613,12 +615,10 @@ namespace confighttp {
     tree["status"] = false;
     tree["error"] = "Unauthorized";
 
-    const SimpleWeb::CaseInsensitiveMultimap headers {
-      {"Content-Type", "application/json"},
-      {"WWW-Authenticate", R"(Basic realm="Solstice Gamestream Host", charset="UTF-8")"},
-      {"X-Frame-Options", "DENY"},
-      {"Content-Security-Policy", "frame-ancestors 'none';"}
-    };
+    headers.emplace("Content-Type", "application/json");
+    headers.emplace("WWW-Authenticate", R"(Basic realm="Solstice Gamestream Host", charset="UTF-8")");
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
 
     response->write(code, tree.dump(), headers);
   }
@@ -641,6 +641,43 @@ namespace confighttp {
   }
 
   /**
+   * @brief Get the name of the saved login cookie.
+   *
+   * Browsers share cookies between the ports of a host, so each instance uses its own name.
+   *
+   * @return Cookie name.
+   */
+  std::string session_cookie_name() {
+    return std::format("__Host-solstice-{}", net::map_port(PORT_HTTPS));
+  }
+
+  /**
+   * @brief Get the saved login token sent by the browser.
+   * @param request The HTTP request object.
+   * @return Token, or an empty string when the browser sent none.
+   */
+  std::string get_session_token(const req_https_t &request) {
+    const auto header = request->header.find("cookie");
+    if (header == request->header.end()) {
+      return {};
+    }
+
+    const auto cookies = SimpleWeb::HttpHeader::FieldValue::SemicolonSeparatedAttributes::parse(header->second);
+    const auto cookie = cookies.find(session_cookie_name());
+    return cookie == cookies.end() ? "" : cookie->second;
+  }
+
+  /**
+   * @brief Build the header that saves or deletes the login in the browser.
+   * @param token Token to save, or an empty string to delete the cookie.
+   * @return Response headers with the cookie.
+   */
+  SimpleWeb::CaseInsensitiveMultimap session_cookie(const std::string &token) {
+    const auto max_age = token.empty() ? 0 : web_session::LIFETIME.count();
+    return {{"Set-Cookie", std::format("{}={}; Max-Age={}; Path=/; Secure; HttpOnly; SameSite=Strict", session_cookie_name(), token, max_age)}};
+  }
+
+  /**
    * @brief Authenticate the user.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -659,6 +696,10 @@ namespace confighttp {
     if (config::sunshine.username.empty()) {
       send_redirect(response, request, "/welcome");
       return false;
+    }
+
+    if (web_session::is_valid(get_session_token(request))) {
+      return true;
     }
 
     auto fg = util::fail_guard([&]() {
@@ -777,6 +818,10 @@ namespace confighttp {
       }
     }
 
+    if (web_session::is_valid(get_session_token(request))) {
+      return config::sunshine.username;
+    }
+
     // Fall back to IP address if no username
     return net::addr_to_normalized_string(request->remote_endpoint().address());
   }
@@ -844,6 +889,11 @@ namespace confighttp {
     return true;
   }
 
+  bool is_own_address(std::string_view url, const boost::asio::ip::tcp::endpoint &endpoint) {
+    const auto own_origin = std::format("https://{}:{}", net::addr_to_url_escaped_string(endpoint.address()), endpoint.port());
+    return url.starts_with(own_origin) && (url.size() == own_origin.size() || url[own_origin.size()] == '/');
+  }
+
   /**
    * @brief Validate CSRF token.
    */
@@ -882,9 +932,16 @@ namespace confighttp {
       return true;
     }
 
+    const std::string_view blocked_origin = (origin_it != request->header.end()) ? origin_it->second : referer_it->second;
+
+    // The page was opened by this host's IP address. Compare with the socket, not the Host header:
+    // a malicious domain that resolves to this host controls the Host header.
+    if (is_own_address(blocked_origin, request->local_endpoint())) {
+      return true;
+    }
+
     // A browser-like request arrived with an Origin/Referer that doesn't match an allowed origin.
     // Require a CSRF token.
-    const std::string_view blocked_origin = (origin_it != request->header.end()) ? origin_it->second : referer_it->second;
     // Extract token from X-CSRF-Token header
     const auto header_it = request->header.find("X-CSRF-Token");
     if (header_it == request->header.end()) {
@@ -940,6 +997,10 @@ namespace confighttp {
 
     const std::string content = file_handler::read_file(WEB_DIR "index.html");
     SimpleWeb::CaseInsensitiveMultimap headers;
+    // Only a person who opens a page in a browser gets a saved login; scripts keep sending their credentials
+    if (const auto mode = request->header.find("Sec-Fetch-Mode"); require_auth && mode != request->header.end() && mode->second == "navigate") {
+      headers = session_cookie(web_session::renew(get_session_token(request)));
+    }
     headers.emplace("Content-Type", "text/html; charset=utf-8");
 
     // prevent click jacking
@@ -1763,6 +1824,31 @@ namespace confighttp {
   }
 
   /**
+   * @brief Forget the saved login of this browser.
+   *
+   * The response to a signed-in browser is always 401, so that it also drops the credentials it holds in memory.
+   * Other services on this host share the cookie, but a browser does not let their pages send JSON here.
+   *
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/logout|:| POST|:| null}
+   */
+  void logout(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    web_session::remove(get_session_token(request));
+    send_unauthorized(response, request, session_cookie({}));
+  }
+
+  /**
    * @brief Update existing credentials.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1836,11 +1922,32 @@ namespace confighttp {
         return;
       }
 
-      send_response(response, output_tree);
+      send_response(response, output_tree, session_cookie(web_session::renew({})));
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SavePassword: "sv << e.what();
       bad_request(response, e.what());
     }
+  }
+
+  /**
+   * @brief Get the address that a client on the local network uses to reach this host.
+   * @param request The HTTP request object.
+   * @return Address and port, or an empty string when the host has no network.
+   */
+  std::string get_client_facing_address(const req_https_t &request) {
+    auto address = request->local_endpoint().address();
+    if (address.is_loopback()) {
+      // Connecting a UDP socket sends nothing: it only selects the interface of the default route
+      boost::asio::io_context io_context;
+      boost::asio::ip::udp::socket socket {io_context, boost::asio::ip::udp::v4()};
+      boost::system::error_code error;
+      socket.connect({boost::asio::ip::make_address("192.0.2.1"), 9}, error);
+      if (error) {
+        return {};
+      }
+      address = socket.local_endpoint().address();
+    }
+    return std::format("{}:{}", net::addr_to_url_escaped_string(address), net::map_port(nvhttp::PORT_HTTP));
   }
 
   /**
@@ -1856,6 +1963,7 @@ namespace confighttp {
     print_req(request);
 
     nlohmann::json output_tree;
+    output_tree["address"] = get_client_facing_address(request);
     output_tree["pairings"] = nlohmann::json::array();
     for (const auto &pairing : nvhttp::get_pending_pairings()) {
       output_tree["pairings"].push_back({
@@ -2545,6 +2653,7 @@ namespace confighttp {
     server.resource["^/api/covers/([0-9]+)$"]["GET"] = getCover;
     server.resource["^/api/covers/upload$"]["POST"] = uploadCover;
     server.resource["^/api/csrf-token$"]["GET"] = getCSRFToken;
+    server.resource["^/api/logout$"]["POST"] = logout;
     server.resource["^/api/password$"]["POST"] = savePassword;
     server.resource["^/api/pin$"]["DELETE"] = cancelPairing;
     server.resource["^/api/pin$"]["GET"] = getPendingPairings;

@@ -1,5 +1,5 @@
 <template>
-  <footer class="sx-footer-links" :aria-label="$t('resource_card.resources')">
+  <footer class="floor" :aria-label="$t('resource_card.resources')">
     <a href="https://app.lizardbyte.dev" target="_blank" rel="noopener">{{ $t('resource_card.lizardbyte_website') }}</a>
     <a :href="documentationUrl" target="_blank" rel="noopener">{{ $t('resource_card.documentation') }}</a>
     <a href="https://app.lizardbyte.dev/discord" target="_blank" rel="noopener">Discord</a>

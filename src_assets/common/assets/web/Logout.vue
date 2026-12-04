@@ -1,12 +1,12 @@
 <template>
   <Navbar-Simple></Navbar-Simple>
-  <div class="sx-center">
-    <main>
+  <main class="gate">
+    <section class="gate-wall">
       <h1>{{ $t('logout.logged_out') }}</h1>
       <p class="sx-hint">{{ $t('logout.logged_out_desc') }}</p>
       <a class="btn btn-primary align-self-start" href="./">{{ $t('logout.login') }}</a>
-    </main>
-  </div>
+    </section>
+  </main>
 </template>
 
 <script>

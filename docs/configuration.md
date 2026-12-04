@@ -1857,7 +1857,8 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
         <td>Default</td>
         <td colspan="2">
             Empty, uses built-in defaults: https://localhost, https://127.0.0.1, https://[::1],
-            with configured UI port variants
+            with configured UI port variants. The host's IP address and port that received the
+            connection are always allowed.
             </td>
     </tr>
     <tr>

@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { inject, ref } from 'vue'
 import { Trash2 } from '@lucide/vue'
 import PlatformLayout from '../../../PlatformLayout.vue'
 import Checkbox from "../../../Checkbox.vue";
@@ -9,6 +9,7 @@ const props = defineProps({
   config: Object
 })
 const config = ref(props.config)
+const i18n = inject('i18n')
 
 const REFRESH_RATE_ONLY = "refresh_rate_only"
 const RESOLUTION_ONLY = "resolution_only"
@@ -45,6 +46,12 @@ function addRemappingEntry() {
   }
 
   config.value.dd_mode_remapping[type].push(template);
+}
+
+function removeRemappingEntry(index) {
+  const entries = config.value.dd_mode_remapping[getRemappingType()];
+  if (Object.values(entries[index]).some(Boolean) && !confirm(i18n.t('_common.remove_confirm'))) return;
+  entries.splice(index, 1);
 }
 </script>
 
@@ -237,7 +244,7 @@ function addRemappingEntry() {
                                :placeholder="'119.95'" />
                       </td>
                       <td>
-                        <button class="btn btn-danger" @click="config.dd_mode_remapping[getRemappingType()].splice(idx, 1)">
+                        <button class="btn btn-danger" @click="removeRemappingEntry(idx)">
                           <Trash2 :size="16" />
                         </button>
                       </td>
