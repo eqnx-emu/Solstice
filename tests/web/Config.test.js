@@ -75,3 +75,14 @@ it('reports a server that does not answer', async () => {
   expect(wrapper.get('footer').text()).toContain('config.save_failed Failed to fetch')
   expect(wrapper.get('footer .btn').element.disabled).toBe(false)
 })
+
+it('finds options by name and by help, not by translation key', async () => {
+  const texts = { 'config.port': 'Porta', 'config.upnp': 'UPnP', 'config.upnp_desc': 'Abre a PORTA no roteador', 'config.locale': 'Idioma' }
+  const wrapper = mount(Config, {
+    global: { mocks: { $t: key => texts[key] ?? key }, provide: { i18n: { t: key => key } }, stubs: { ContainerEncoders: true, General: true } },
+  })
+  await flushPromises()
+  const find = text => { wrapper.vm.searchQuery = text; return wrapper.vm.searchResults.map(option => option.key) }
+  expect(find('pórta')).toEqual(['port', 'upnp'])
+  expect(find('desc')).toEqual([])
+})

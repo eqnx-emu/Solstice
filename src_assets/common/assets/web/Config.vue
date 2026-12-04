@@ -225,7 +225,10 @@
         const query = plain(this.searchQuery);
         const named = this.allConfigOptions.filter(option => !option.label.startsWith('config.'));
         const inName = named.filter(option => plain(option.label).includes(query));
-        const inHelp = named.filter(option => !inName.includes(option) && plain(this.$t(`config.${option.key}_desc`)).includes(query));
+        const inHelp = named.filter(option => {
+          const help = this.$t(`config.${option.key}_desc`);
+          return !inName.includes(option) && !help.startsWith('config.') && plain(help).includes(query);
+        });
         return [...inName, ...inHelp].slice(0, 12);
       }
     },
