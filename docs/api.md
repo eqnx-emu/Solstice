@@ -82,6 +82,9 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## GET /api/logs
 @copydoc confighttp::getLogs()
 
+## POST /api/logout
+@copydoc confighttp::logout()
+
 ## POST /api/password
 @copydoc confighttp::savePassword()
 

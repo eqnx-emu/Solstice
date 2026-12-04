@@ -87,8 +87,9 @@ export default {
         globalThis.location.replace(logoutPageUrl.toString())
       }
 
-      request.open('GET', '/', true, 'sunshine-logout', cacheBuster)
+      request.open('POST', '/api/logout', true, 'sunshine-logout', cacheBuster)
       request.setRequestHeader('Cache-Control', 'no-store')
+      request.setRequestHeader('Content-Type', 'application/json')
       request.onload = finish
       request.onerror = finish
       request.ontimeout = finish
