@@ -11,11 +11,9 @@
 #include <condition_variable>
 #include <ctime>
 #include <fstream>
-#include <iomanip>
 #include <map>
 #include <mutex>
 #include <set>
-#include <sstream>
 
 // local includes
 #include "config.h"
@@ -471,13 +469,25 @@ namespace debug_sessions {
      * runner), read as the PC's local time; the console's clock is set to the same zone.
      */
     std::optional<std::int64_t> time_of_id(const std::string &id) {
-      std::tm tm {};
-      char dash = 0;
-      std::istringstream in(id.starts_with("runner-") ? id.substr(7) : id);
-      in >> std::get_time(&tm, "%Y%m%d") >> dash >> std::get_time(&tm, "%H%M%S");
-      if (!in || dash != '-') {
+      const auto name = id.starts_with("runner-") ? id.substr(7) : id;
+      const auto digits = [&](std::size_t from, std::size_t count) {
+        return std::ranges::all_of(name.substr(from, count), [](unsigned char c) {
+          return std::isdigit(c);
+        });
+      };
+      if (name.size() < 15 || name[8] != '-' || !digits(0, 8) || !digits(9, 6)) {
         return std::nullopt;
       }
+      const auto field = [&](std::size_t from, std::size_t count) {
+        return std::stoi(name.substr(from, count));
+      };
+      std::tm tm {};
+      tm.tm_year = field(0, 4) - 1900;
+      tm.tm_mon = field(4, 2) - 1;
+      tm.tm_mday = field(6, 2);
+      tm.tm_hour = field(9, 2);
+      tm.tm_min = field(11, 2);
+      tm.tm_sec = field(13, 2);
       tm.tm_isdst = -1;
       const auto time = std::mktime(&tm);
       return time > 0 ? std::optional {static_cast<std::int64_t>(time) * 1000} : std::nullopt;
@@ -696,7 +706,7 @@ namespace debug_sessions {
       const auto time = entry.last_write_time(time_ec);
       const auto key = entry.path().string();
       cached_t cached {time, size, 0, nullptr, {}};
-      if (const auto it = cache.find(key); !time_ec && it != cache.end() && time >= it->second.time && size >= it->second.offset) {
+      if (const auto it = cache.find(key); !time_ec && it != cache.end() && time >= it->second.time && size >= it->second.size) {
         cached = std::move(it->second);
       }
       if (cached.session.is_null() || cached.time != time || cached.size != size) {
@@ -750,9 +760,11 @@ namespace debug_sessions {
       if (!line.contains("t") || !line["t"].is_number_integer() || !line.contains("k")) {
         continue;
       }
-      const auto t = line["t"].get<std::int64_t>();
-      first = std::min(first.value_or(t), t);
-      last = std::max(last.value_or(t), t);
+      if (timed(line)) {
+        const auto t = line["t"].get<std::int64_t>();
+        first = std::min(first.value_or(t), t);
+        last = std::max(last.value_or(t), t);
+      }
       if (line["k"] == "s") {
         samples.push_back(&line);
       } else if (line["k"] == "h") {

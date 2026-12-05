@@ -274,6 +274,16 @@ TEST_F(DebugSessionsTest, ListReadsOnlyWhatWasAddedToAFile) {
   fs::last_write_time(file, written - 1h);
   EXPECT_FALSE(listed());
   EXPECT_EQ(listed(), full_read());
+
+  // Smaller but still past the complete lines read: also from the start.
+  const std::string start = "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n";
+  const std::string closed = start + "{\"t\":2,\"k\":\"e\",\"ev\":\"stream_end\"}\n";
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << closed << "{\"t\":3,\"k\":\"s\",\"pad\":\"" << std::string(40, 'x');
+  EXPECT_FALSE(listed());
+  const std::string open = start + "{\"t\":3,\"k\":\"s\",\"pad\":\"" + std::string(closed.size() + 10 - start.size(), 'x') + "\"}\n";
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << open;
+  EXPECT_TRUE(listed());
+  EXPECT_EQ(listed(), full_read());
 }
 
 TEST_F(DebugSessionsTest, DeletedSessionsStayDeleted) {
@@ -355,7 +365,7 @@ TEST(DebugSessions, SummaryFindsWorstMomentsAndWhatChanged) {
   lines.push_back({{"t", 31000}, {"k", "e"}, {"ev", "mark"}, {"msg", "stutter"}});
 
   const auto summary = debug_sessions::summarize(lines, "test");
-  EXPECT_EQ(summary["duration_s"], 60);
+  EXPECT_EQ(summary["duration_s"], 59);  // the line at t 0 has no time
   EXPECT_EQ(summary["samples"], 60);
   EXPECT_EQ(summary["events"], 2);
   EXPECT_EQ(summary["marks"], 1);
