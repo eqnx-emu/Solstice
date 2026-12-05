@@ -11,6 +11,7 @@
 [data-theme=rooms][data-room=pin] { --w0: #ff9d42; --l0: #ffad60; --f0: #e58125; --i0: #2d1100 }
 [data-theme=rooms][data-room=config] { --w0: #b9a5f3; --l0: #c7b7f7; --f0: #9d87e2; --i0: #1b0e44 }
 [data-theme=rooms][data-room=troubleshooting] { --w0: #1cb0cc; --l0: #38bdd6; --f0: #1192ab; --i0: #00212a }
+[data-theme=rooms][data-room=debug] { --w0: #7a8a99; --l0: #8a99a7; --f0: #63727f }
 [data-theme=rooms]:is([data-room=welcome], [data-room=password]) { --w0: #ffc22b; --l0: #ffcd50; --f0: #eba80c; --i0: #2a1a00 }
 :root {
   color-scheme: dark; --band: var(--w0); --letters: var(--l0); --f: var(--f0); --bi: var(--i0); --fi: var(--i0);
@@ -170,6 +171,13 @@ input[type=radio] { width: 26px; height: 26px; flex: none; appearance: none; bor
 .status-icon-success, .driver-release-current { color: var(--ok) } .status-icon-warning, .driver-release-outdated { color: var(--warn) } .status-icon-danger { color: var(--err) }
 .sx-chip-group { display: flex } .sx-chip { padding: 6px 14px; border: 1px solid var(--i); margin-right: -1px; background: none; color: inherit }
 .troubleshooting-logs { position: relative; max-height: 460px; overflow: auto; padding: 20px; background: var(--l); color: var(--i) } .troubleshooting-logs pre { white-space: pre-wrap; overflow: visible }
+.debug-chart { margin: 0 0 24px } .debug-chart figcaption { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-bottom: 4px }
+.debug-chart svg { display: block; width: 100%; height: auto; background: var(--l); font-size: 13px; cursor: crosshair } .debug-chart text { fill: var(--soft) }
+.debug-key i { display: inline-block; width: 14px; height: 4px; margin-right: 6px; vertical-align: middle } .debug-key .sx-mono { margin-left: 4px }
+.debug-grid { stroke: var(--rule); stroke-width: 1 } .debug-event { stroke: var(--soft); stroke-dasharray: 4 4 } .debug-mark { stroke: var(--warn); stroke-width: 3 } .debug-cursor { stroke: var(--i); stroke-width: 1 }
+.debug-mark-text { color: var(--warn) } .debug-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 24px; margin: 0 } .debug-facts dd { margin: 0; font: inherit }
+.debug-jump { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px }
+.debug-worst > li { margin-bottom: 14px } .debug-worst ul { padding-left: 20px } .debug-events li { display: flex; gap: 12px; align-items: baseline }
 .log-nav-overlay { position: sticky; top: 0; float: right; z-index: 1 } .log-nav-btn { padding: 6px; border: 0; background: var(--w); color: var(--i) } .log-nav-btn:disabled svg { opacity: .4 }
 .log-time { white-space: nowrap } #output_name { font-size: 14px }
 .log-line-warning { color: var(--warn) } .log-line-error, .log-line-fatal { color: var(--err) } .log-entry-selected { background: var(--i); color: var(--w) }
