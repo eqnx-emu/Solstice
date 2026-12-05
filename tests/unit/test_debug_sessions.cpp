@@ -107,12 +107,29 @@ TEST_F(DebugSessionsTest, CreatesNoFileWithoutValidLines) {
 TEST_F(DebugSessionsTest, DropsLinesPastTheSessionLimit) {
   const auto file = dir / "full.jsonl";
   std::ofstream(file) << "{\"t\":1,\"k\":\"info\"}\n";
-  fs::resize_file(file, debug_sessions::max_session_size - 30);
+  fs::resize_file(file, debug_sessions::max_session_size - debug_sessions::stream_reserve - 30);
 
   const auto result = debug_sessions::append(dir, "full", "{\"t\":2,\"k\":\"s\",\"rx_fps\":60,\"dec_fps\":60}\n{\"t\":3,\"k\":\"s\"}\n", "Switch", 1);
   EXPECT_EQ(result.kept, 1u);
   EXPECT_EQ(result.dropped, 1u);
+  EXPECT_LE(fs::file_size(file), debug_sessions::max_session_size - debug_sessions::stream_reserve);
+}
+
+TEST_F(DebugSessionsTest, AFullSessionStillKeepsHowItsStreamsEnded) {
+  const auto file = dir / "full.jsonl";
+  std::ofstream(file) << "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n";
+  fs::resize_file(file, debug_sessions::max_session_size - debug_sessions::stream_reserve);
+  std::ofstream(file, std::ios::app) << "\n";
+
+  const auto result = debug_sessions::append(dir, "full", "{\"t\":2,\"k\":\"s\"}\n{\"t\":3,\"k\":\"e\",\"ev\":\"mark\"}\n{\"t\":4,\"k\":\"e\",\"ev\":\"stream_end\"}\n", "Switch", 1);
+  EXPECT_EQ(result.kept, 1u);
+  EXPECT_EQ(result.dropped, 2u);
   EXPECT_LE(fs::file_size(file), debug_sessions::max_session_size);
+
+  fs::last_write_time(file, fs::file_time_type::clock::now() - 1min);
+  const auto sessions = debug_sessions::list(dir);
+  ASSERT_EQ(sessions.size(), 1u);
+  EXPECT_FALSE(sessions[0]["unclosed"]);
 }
 
 TEST_F(DebugSessionsTest, RemovesTheOldestSessionsPastTheTotalLimit) {
@@ -156,29 +173,49 @@ TEST_F(DebugSessionsTest, ListsSessionsSentLateByTheirOwnStart) {
 }
 
 TEST_F(DebugSessionsTest, ListsSessionsThatEndedWithoutClosingOnceTheyStopReceiving) {
-  debug_sessions::append(dir, "crashed", "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n{\"t\":2,\"k\":\"s\"}\n", "", 1);
-  debug_sessions::append(dir, "closed", "{\"t\":1,\"k\":\"e\",\"ev\": \"stream_start\"}\n{\"t\":2,\"k\":\"e\",\"ev\": \"stream_end\"}\n", "", 1);
-  debug_sessions::append(dir, "no-stream", "{\"t\":1,\"k\":\"s\"}\n", "", 1);
+  const auto config_file = config::sunshine.config_file;
+  config::sunshine.config_file = (dir / "sunshine.conf").string();
+  const auto debug_dir = debug_sessions::directory();
+  const auto before = std::chrono::steady_clock::now();
+  debug_sessions::receive("posting", "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n", "Switch");
+  config::sunshine.config_file = config_file;
+  debug_sessions::append(debug_dir, "crashed", "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n{\"t\":2,\"k\":\"s\"}\n", "", 1);
+  debug_sessions::append(debug_dir, "closed", "{\"t\":1,\"k\":\"e\",\"ev\": \"stream_start\"}\n{\"t\":2,\"k\":\"e\",\"ev\": \"stream_end\"}\n", "", 1);
+  debug_sessions::append(debug_dir, "no-stream", "{\"t\":1,\"k\":\"s\"}\n", "", 1);
 
-  const auto unclosed = [this](const std::string &id) {
-    for (const auto &session : debug_sessions::list(dir)) {
+  const auto unclosed = [&debug_dir](const std::string &id) {
+    for (const auto &session : debug_sessions::list(debug_dir)) {
       if (session["id"] == id) {
         return session["unclosed"].get<bool>();
       }
     }
     throw std::runtime_error("missing session");
   };
-  EXPECT_TRUE(debug_sessions::receiving(dir / "crashed.jsonl"));
-  EXPECT_FALSE(unclosed("crashed"));
-
-  for (const auto *id : {"crashed", "closed", "no-stream"}) {
-    fs::last_write_time(dir / (std::string(id) + ".jsonl"), fs::file_time_type::clock::now() - 1min);
-  }
-  EXPECT_FALSE(debug_sessions::receiving(dir / "crashed.jsonl"));
-  EXPECT_FALSE(debug_sessions::receiving(dir / "missing.jsonl"));
+  EXPECT_TRUE(debug_sessions::receiving("posting"));
+  EXPECT_FALSE(unclosed("posting"));
+  EXPECT_FALSE(debug_sessions::receiving("posting", std::chrono::steady_clock::now() + 31s));
+  EXPECT_FALSE(debug_sessions::receiving("posting", before - 1h));
+  EXPECT_FALSE(debug_sessions::receiving("crashed"));
   EXPECT_TRUE(unclosed("crashed"));
   EXPECT_FALSE(unclosed("closed"));
   EXPECT_FALSE(unclosed("no-stream"));
+}
+
+TEST_F(DebugSessionsTest, ListReadsAFileAgainOnlyWhenItChanged) {
+  const auto file = dir / "closed.jsonl";
+  debug_sessions::append(dir, "closed", "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n{\"t\":2,\"k\":\"e\",\"ev\":\"stream_end\"}\n", "", 1);
+  const auto written = fs::file_time_type::clock::now() - 1min;
+  fs::last_write_time(file, written);
+  EXPECT_FALSE(debug_sessions::list(dir)[0]["unclosed"]);
+
+  auto text = file_handler::read_file(file.string().c_str());
+  text.replace(text.find("stream_end"), 10, "stream_eNd");
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+  fs::last_write_time(file, written);
+  EXPECT_FALSE(debug_sessions::list(dir)[0]["unclosed"]);
+
+  fs::last_write_time(file, written + 1s);
+  EXPECT_TRUE(debug_sessions::list(dir)[0]["unclosed"]);
 }
 
 TEST_F(DebugSessionsTest, DeletedSessionsStayDeleted) {
@@ -259,7 +296,7 @@ TEST(DebugSessions, SummaryFindsWorstMomentsAndWhatChanged) {
   lines.push_back({{"t", 29500}, {"k", "e"}, {"ev", "docked"}});
   lines.push_back({{"t", 31000}, {"k", "e"}, {"ev", "mark"}, {"msg", "stutter"}});
 
-  const auto summary = debug_sessions::summarize(lines);
+  const auto summary = debug_sessions::summarize(lines, "test");
   EXPECT_EQ(summary["duration_s"], 60);
   EXPECT_EQ(summary["samples"], 60);
   EXPECT_EQ(summary["events"], 2);
@@ -303,7 +340,7 @@ TEST(DebugSessions, SummaryFindsWorstMomentsAndWhatChanged) {
             1);
 }
 
-TEST(DebugSessions, SummarySkipsStreamEdgesAndRepeatedValues) {
+TEST(DebugSessions, SummarySkipsStreamEdgesAndOutsideStreams) {
   json lines = json::array();
   lines.push_back({{"t", 0}, {"k", "e"}, {"ev", "stream_start"}});
   for (std::int64_t t = 1000; t <= 20000; t += 1000) {
@@ -312,7 +349,7 @@ TEST(DebugSessions, SummarySkipsStreamEdgesAndRepeatedValues) {
       line["shown_fps"] = 0;
       line["total_ms"] = 300;
     }
-    if (t == 8000 || t == 9000) {
+    if (t == 8000 || t == 9000 || t == 17000) {
       line["total_ms"] = 143.6;
       line["gap_ms"] = 95;
     }
@@ -326,6 +363,9 @@ TEST(DebugSessions, SummarySkipsStreamEdgesAndRepeatedValues) {
     lines.push_back(line);
   }
   lines.push_back({{"t", 20500}, {"k", "e"}, {"ev", "stream_end"}});
+  for (std::int64_t t = 21000; t <= 24000; t += 1000) {
+    lines.push_back(sample(t, 999, 1, 0, false));
+  }
   lines.push_back({{"t", 25000}, {"k", "e"}, {"ev", "stream_start"}});
   for (std::int64_t t = 26000; t <= 45000; t += 1000) {
     json line = sample(t, t == 35000 ? 143.6 : 40, 60, 0, false);
@@ -335,7 +375,7 @@ TEST(DebugSessions, SummarySkipsStreamEdgesAndRepeatedValues) {
     lines.push_back(line);
   }
 
-  const auto summary = debug_sessions::summarize(lines);
+  const auto summary = debug_sessions::summarize(lines, "test");
   EXPECT_TRUE(summary["unclosed"]);
   const auto &worst = summary["worst"];
   const auto moments = [&worst](const char *field) {
@@ -347,17 +387,13 @@ TEST(DebugSessions, SummarySkipsStreamEdgesAndRepeatedValues) {
   };
 
   const auto total = moments("total_ms");
-  ASSERT_FALSE(total.empty());
+  ASSERT_EQ(total.size(), 2u);
   EXPECT_EQ(total[0]["t"], 8000);
   EXPECT_EQ(total[0]["value"], 143.6);
   EXPECT_EQ(total[0]["gap_ms"], 95);
-  EXPECT_EQ(std::ranges::count_if(total, [](const json &moment) {
-              return moment["value"] == 143.6;
-            }),
-            1);
-  EXPECT_TRUE(std::ranges::none_of(total, [](const json &moment) {
-    return moment["value"] == 300 || moment["value"] == 250 || moment["value"] == 200;
-  }));
+  EXPECT_EQ(total[1]["t"], 35000);
+  EXPECT_EQ(total[1]["value"], 143.6);
+  EXPECT_FALSE(total[1].contains("gap_ms"));
 
   const auto fps = moments("shown_fps");
   ASSERT_FALSE(fps.empty());
@@ -367,7 +403,25 @@ TEST(DebugSessions, SummarySkipsStreamEdgesAndRepeatedValues) {
   const auto gap = moments("gap_ms");
   ASSERT_EQ(gap.size(), 1u);
   EXPECT_EQ(gap[0]["value"], 180);
-  EXPECT_FALSE(total.back().contains("gap_ms"));
+}
+
+TEST(DebugSessions, SummarySkipsExactlyThreeSecondsAtBothEdges) {
+  const json lines = {
+    {{"t", 0}, {"k", "e"}, {"ev", "stream_start"}},
+    sample(3000, 500, 60, 0, false),
+    sample(3001, 400, 60, 0, false),
+    sample(6999, 300, 60, 0, false),
+    sample(7000, 600, 60, 0, false),
+    {{"t", 10000}, {"k", "e"}, {"ev", "stream_end"}},
+  };
+  const auto worst = debug_sessions::summarize(lines, "test")["worst"];
+  ASSERT_FALSE(worst.empty());
+  EXPECT_EQ(worst[0]["field"], "total_ms");
+  EXPECT_EQ(worst[0]["t"], 3001);
+  for (const auto &moment : worst) {
+    EXPECT_NE(moment["t"], 3000);
+    EXPECT_NE(moment["t"], 7000);
+  }
 }
 
 TEST(DebugSessions, SummaryOfAClosedStream) {
@@ -376,11 +430,11 @@ TEST(DebugSessions, SummaryOfAClosedStream) {
     {{"t", 1000}, {"k", "e"}, {"ev", "stream_end"}},
     {{"t", 2000}, {"k", "e"}, {"ev", "mark"}},
   };
-  EXPECT_FALSE(debug_sessions::summarize(lines)["unclosed"]);
+  EXPECT_FALSE(debug_sessions::summarize(lines, "test")["unclosed"]);
 }
 
 TEST(DebugSessions, SummaryOfAnEmptySession) {
-  const auto summary = debug_sessions::summarize(json::array());
+  const auto summary = debug_sessions::summarize(json::array(), "test");
   EXPECT_EQ(summary["duration_s"], 0);
   EXPECT_TRUE(summary["avg_total_ms"].is_null());
   EXPECT_TRUE(summary["worst"].empty());

@@ -22,6 +22,7 @@
 namespace debug_sessions {
   constexpr std::size_t max_body_size = 256 * 1024;  ///< Largest request body accepted from a client.
   constexpr std::uintmax_t max_session_size = 20 * 1024 * 1024;  ///< Largest file of one session.
+  constexpr std::uintmax_t stream_reserve = 64 * 1024;  ///< End of max_session_size kept for `stream_start` and `stream_end`, so a full session still tells how its streams ended.
   constexpr std::uintmax_t max_total_size = 200 * 1024 * 1024;  ///< Largest size of all session files together.
 
   /**
@@ -59,7 +60,7 @@ namespace debug_sessions {
   /**
    * @brief Append the valid lines of a request body to a session file and enforce the size limits.
    * @details A new file starts with an `h` line naming the client and the Solstice version. Lines that would take the session past
-   * max_session_size are dropped; then the oldest other sessions are removed until all fit in max_total_size.
+   * max_session_size minus stream_reserve are dropped, except `stream_start` and `stream_end` events, which may use the reserve; then the oldest other sessions are removed until all fit in max_total_size.
    *
    * @param dir Debug folder.
    * @param session Valid session id.
@@ -112,19 +113,22 @@ namespace debug_sessions {
   std::jthread start_recorder();
 
   /**
-   * @brief Tell whether a session file was written in the last 30 seconds, so its console may still be sending it.
+   * @brief Tell whether the host received a post for a session in the last 30 seconds, so its console may still be
+   * sending it. Measured on the host's steady clock, from receive(); a session not posted since Solstice started is
+   * not receiving.
    *
-   * @param file Session file.
-   * @return True when the file changed less than 30 seconds ago.
+   * @param session Session id.
+   * @param now Time to measure from; a time before the last post counts as not receiving.
+   * @return True when the last post came less than 30 seconds before `now`.
    */
-  bool receiving(const std::filesystem::path &file);
+  bool receiving(std::string_view session, std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
   /**
    * @brief Sessions stored in a folder, newest first.
    *
    * @param dir Debug folder.
    * @return One object per session: `id`, `client`, `start`, `end` (Unix ms or null), `size` (bytes) and `unclosed`
-   * (a stream has no `stream_end` and the file is no longer being written, see receiving()).
+   * (as in summarize()). Each file is read again only when its size or modification time changed.
    */
   nlohmann::json list(const std::filesystem::path &dir);
 
@@ -139,13 +143,15 @@ namespace debug_sessions {
   /**
    * @brief Find the worst moments of a session and what changed around each.
    * @details Up to three moments each for the highest `total_ms`, the lowest `shown_fps`, the highest `gap_ms` and
-   * the highest loss, at least 10 seconds apart and with different values. The first 3 seconds after each stream start
-   * and the last 3 seconds before each stream end are skipped. Each moment has the sample's `gap_ms` when sent, the
+   * the highest loss, at least 10 seconds apart; equal values less than 10 seconds apart join one moment. Only samples
+   * inside a stream count, and not those within 3 seconds after its start or before its end (its last sample when it
+   * has no `stream_end`). Each moment has the sample's `gap_ms` when sent, the
    * events within 10 seconds and the console, network, video and host fields that differ from 10 seconds before.
    *
    * @param lines Line objects of one session, from parse_lines().
-   * @return Object with `duration_s`, averages, counts, `unclosed` (a `stream_start` without its `stream_end`) and
-   * `worst` (array of moments).
+   * @param session Session id, to tell whether it is still receiving().
+   * @return Object with `duration_s`, averages, counts, `unclosed` (a `stream_start` without its `stream_end`, in a
+   * session that is not receiving()) and `worst` (array of moments).
    */
-  nlohmann::json summarize(const nlohmann::json &lines);
+  nlohmann::json summarize(const nlohmann::json &lines, std::string_view session);
 }  // namespace debug_sessions

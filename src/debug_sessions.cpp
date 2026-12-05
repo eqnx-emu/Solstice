@@ -35,6 +35,7 @@ namespace debug_sessions {
     std::mutex files_mutex;  // Session files, the active sessions and the deleted ones.
     std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> active;
     std::set<std::string, std::less<>> deleted;  // A console still streaming would bring them back.
+    std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> received;  // Last post of each session.
 
     struct counters_t {
       std::atomic<std::uint64_t> captured;
@@ -255,7 +256,7 @@ namespace debug_sessions {
           const auto file = session_file(dir, session);
           const auto size = size_of(file);
           // A session deleted from the web UI is not created again by the host.
-          if (size > 0 && size + line.size() <= max_session_size) {
+          if (size > 0 && size + line.size() <= max_session_size - stream_reserve) {
             write(dir, file, line);
           }
         }
@@ -335,22 +336,31 @@ namespace debug_sessions {
       return open;
     }
 
+    bool ended_without_closing(const std::vector<const json *> &events, std::string_view session) {
+      return unclosed(events) && !receiving(session);
+    }
+
     /**
-     * @brief Samples away from the edges of their stream: not in the first 3 seconds after a stream_start (or the
-     * first sample) nor in the last 3 seconds before a stream_end (or the last sample before the next start).
+     * @brief Samples of a stream away from its edges: neither within 3 seconds after its stream_start nor within
+     * 3 seconds before its stream_end (or its last sample when it has none). Samples outside a stream are left out;
+     * a session without any stream_start (an older client) counts as one stream from its first sample.
      */
     std::vector<const json *> steady_samples(const std::vector<const json *> &samples, const std::vector<const json *> &events) {
+      const bool streams = std::ranges::any_of(events, [](const json *event) {
+        return event->value("ev", "") == "stream_start";
+      });
       std::vector<const json *> steady;
       std::vector<const json *> segment;
       std::optional<std::int64_t> start;
       const auto close = [&](std::optional<std::int64_t> end) {
-        if (segment.empty()) {
+        if (segment.empty() || (streams && !start)) {
+          segment.clear();
           return;
         }
         const auto from = start.value_or(time_of(segment.front()));
         const auto to = end.value_or(time_of(segment.back()));
         for (const auto *sample : segment) {
-          if (time_of(sample) - from > 3000 && to - time_of(sample) >= 3000) {
+          if (time_of(sample) - from > 3000 && to - time_of(sample) > 3000) {
             steady.push_back(sample);
           }
         }
@@ -390,16 +400,26 @@ namespace debug_sessions {
         return highest ? x > y : x < y;
       });
 
-      std::vector<const json *> picked;
+      // Each picked moment with the times of the equal values joined to it; candidates of equal value come in time order.
+      std::vector<std::pair<const json *, std::vector<std::int64_t>>> picked;
       for (const auto *sample : candidates) {
         const auto t = time_of(sample);
-        // A value already listed, or one less than 10 seconds away, is the same moment.
-        if (std::ranges::any_of(picked, [&](const json *other) {
-              return std::abs(time_of(other) - t) < 10000 || (*other)[field] == (*sample)[field];
+        const auto within_10s = [t](std::int64_t other) {
+          return std::abs(other - t) < 10000;
+        };
+        if (const auto same = std::ranges::find_if(picked, [&](const auto &moment) {
+              return (*moment.first)[field] == (*sample)[field] && std::ranges::any_of(moment.second, within_10s);
+            });
+            same != picked.end()) {
+          same->second.push_back(t);
+          continue;
+        }
+        if (std::ranges::any_of(picked, [&](const auto &moment) {
+              return within_10s(time_of(moment.first));
             })) {
           continue;
         }
-        picked.push_back(sample);
+        picked.push_back({sample, {t}});
         json moment {{"field", field}, {"t", t}, {"value", (*sample)[field]}, {"changes", changes_at(t, samples, host, events)}};
         if (sample->contains("gap_ms") && (*sample)["gap_ms"].is_number()) {
           moment["gap_ms"] = (*sample)["gap_ms"];
@@ -437,6 +457,61 @@ namespace debug_sessions {
         lines.push_back(line);
       }
       return lines;
+    }
+
+    /**
+     * @brief Session entry of list() without `unclosed`, from the first and last 16 KB of its file.
+     */
+    json read_session(const fs::path &file, const std::string &id, std::uintmax_t size) {
+      json session {{"id", id}, {"size", size}, {"client", nullptr}, {"start", nullptr}, {"end", nullptr}};
+      // The client's first line tells when it started; the host's first line
+      // only when the file was created, which is later for lines sent late.
+      json created;
+      for (const auto &line : read_part(file, 0, 16 * 1024)) {
+        if (!line.contains("t")) {
+          continue;
+        }
+        if (line.value("k", "") == "h") {
+          if (created.is_null()) {
+            created = line["t"];
+          }
+        } else if (session["start"].is_null()) {
+          session["start"] = line["t"];
+        }
+        if (session["client"].is_null() && line.contains("client") && line["client"].is_string() && !line["client"].get<std::string>().empty()) {
+          session["client"] = line["client"];
+        }
+      }
+      const auto tail = std::min<std::uintmax_t>(size, 16 * 1024);
+      for (const auto &line : read_part(file, size - tail, static_cast<std::size_t>(tail))) {
+        if (line.contains("t")) {
+          session["end"] = line["t"];
+        }
+      }
+      if (session["start"].is_null()) {
+        session["start"] = created;
+      }
+      return session;
+    }
+
+    /**
+     * @brief The stream_start and stream_end events of a whole file, by time.
+     */
+    std::vector<json> stream_events_of(const fs::path &file) {
+      std::vector<json> events;
+      std::ifstream in(file, std::ios::binary);
+      for (std::string line; std::getline(in, line);) {
+        if (line.find("\"stream_") == std::string::npos) {
+          continue;
+        }
+        if (auto value = json::parse(line, nullptr, false); client_line(value) && value["k"] == "e" && value.contains("t") && value["t"].is_number_integer()) {
+          events.push_back(std::move(value));
+        }
+      }
+      std::ranges::stable_sort(events, {}, [](const json &event) {
+        return event["t"].get<std::int64_t>();
+      });
+      return events;
     }
   }  // namespace
 
@@ -484,7 +559,9 @@ namespace debug_sessions {
         continue;
       }
       const auto value = json::parse(line, nullptr, false);
-      if (!client_line(value) || size + header.size() + out.size() + line.size() + 1 > max_session_size) {
+      const bool stream_event = client_line(value) && value["k"] == "e" && (value.value("ev", "") == "stream_start" || value.value("ev", "") == "stream_end");
+      const auto limit = stream_event ? max_session_size : max_session_size - stream_reserve;
+      if (!client_line(value) || size + header.size() + out.size() + line.size() + 1 > limit) {
         result.dropped++;
         continue;
       }
@@ -509,6 +586,13 @@ namespace debug_sessions {
     }
     const auto now = unix_ms();
     const auto result = append(directory(), session, body, client, now);
+    const auto received_at = std::chrono::steady_clock::now();
+    std::erase_if(received, [&received_at](const auto &entry) {
+      return received_at - entry.second >= 30s;
+    });
+    if (result.kept + result.dropped > 0) {
+      received.insert_or_assign(std::string(session), received_at);
+    }
     // Lines kept on the console and sent later get no host samples.
     if (result.latest && std::abs(now - *result.latest) <= 60000) {
       active.insert_or_assign(std::string(session), std::chrono::steady_clock::now());
@@ -547,13 +631,25 @@ namespace debug_sessions {
     return std::jthread {record};
   }
 
-  bool receiving(const fs::path &file) {
-    std::error_code ec;
-    const auto written = fs::last_write_time(file, ec);
-    return !ec && fs::file_time_type::clock::now() - written < 30s;
+  bool receiving(std::string_view session, std::chrono::steady_clock::time_point now) {
+    std::scoped_lock lock {files_mutex};
+    const auto it = received.find(session);
+    return it != received.end() && now >= it->second && now - it->second < 30s;
   }
 
   json list(const fs::path &dir) {
+    struct cached_t {
+      fs::file_time_type time;
+      std::uintmax_t size;
+      json session;
+      std::vector<json> stream_events;
+    };
+
+    static std::mutex cache_mutex;
+    static std::map<std::string, cached_t> cache;  // Reading a whole file again only when it changed.
+    std::scoped_lock cache_lock {cache_mutex};
+    std::map<std::string, cached_t> seen;
+
     json sessions = json::array();
     std::error_code ec;
     for (const auto &entry : fs::directory_iterator(dir, ec)) {
@@ -562,53 +658,23 @@ namespace debug_sessions {
         continue;
       }
       const auto size = size_of(entry.path());
-      json session {{"id", id}, {"size", size}, {"client", nullptr}, {"start", nullptr}, {"end", nullptr}};
-      // The client's first line tells when it started; the host's first line
-      // only when the file was created, which is later for lines sent late.
-      json created;
-      for (const auto &line : read_part(entry.path(), 0, 16 * 1024)) {
-        if (!line.contains("t")) {
-          continue;
-        }
-        if (line.value("k", "") == "h") {
-          if (created.is_null()) {
-            created = line["t"];
-          }
-        } else if (session["start"].is_null()) {
-          session["start"] = line["t"];
-        }
-        if (session["client"].is_null() && line.contains("client") && line["client"].is_string() && !line["client"].get<std::string>().empty()) {
-          session["client"] = line["client"];
-        }
+      const auto time = entry.last_write_time(ec);
+      const auto key = entry.path().string();
+      if (const auto it = cache.find(key); it != cache.end() && it->second.time == time && it->second.size == size) {
+        seen.insert(cache.extract(it));
+      } else {
+        seen.insert_or_assign(key, cached_t {time, size, read_session(entry.path(), id, size), stream_events_of(entry.path())});
       }
-      const auto tail = std::min<std::uintmax_t>(size, 16 * 1024);
-      for (const auto &line : read_part(entry.path(), size - tail, static_cast<std::size_t>(tail))) {
-        if (line.contains("t")) {
-          session["end"] = line["t"];
-        }
-      }
-      if (session["start"].is_null()) {
-        session["start"] = created;
-      }
-
-      std::vector<json> stream_events;
-      std::ifstream in(entry.path(), std::ios::binary);
-      for (std::string line; std::getline(in, line);) {
-        if (line.find("\"stream_") == std::string::npos) {
-          continue;
-        }
-        if (auto value = json::parse(line, nullptr, false); client_line(value) && value["k"] == "e" && value.contains("t") && value["t"].is_number_integer()) {
-          stream_events.push_back(std::move(value));
-        }
-      }
+      const auto &cached = seen.at(key);
       std::vector<const json *> events;
-      for (const auto &event : stream_events) {
+      for (const auto &event : cached.stream_events) {
         events.push_back(&event);
       }
-      std::ranges::stable_sort(events, {}, time_of);
-      session["unclosed"] = unclosed(events) && !receiving(entry.path());
+      json session = cached.session;
+      session["unclosed"] = ended_without_closing(events, id);
       sessions.push_back(std::move(session));
     }
+    cache = std::move(seen);
 
     const auto start = [](const json &session) {
       return session["start"].is_number() ? session["start"].get<std::int64_t>() : 0;
@@ -632,7 +698,7 @@ namespace debug_sessions {
     return lines;
   }
 
-  json summarize(const json &lines) {
+  json summarize(const json &lines, std::string_view session) {
     std::vector<const json *> samples;
     std::vector<const json *> host;
     std::vector<const json *> events;
@@ -686,7 +752,7 @@ namespace debug_sessions {
       {"avg_total_ms", optional_json(average(samples, "total_ms"))},
       {"avg_kbps_real", optional_json(average(samples, "kbps_real"))},
       {"avg_host_enc_ms", optional_json(average(host, "enc_ms"))},
-      {"unclosed", unclosed(events)},
+      {"unclosed", ended_without_closing(events, session)},
       {"worst", std::move(worst)},
     };
   }
