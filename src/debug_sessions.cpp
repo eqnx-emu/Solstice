@@ -458,12 +458,7 @@ namespace debug_sessions {
   }
 
   json list(const fs::path &dir) {
-    struct entry_t {
-      fs::file_time_type time;
-      json session;
-    };
-
-    std::vector<entry_t> entries;
+    json sessions = json::array();
     std::error_code ec;
     for (const auto &entry : fs::directory_iterator(dir, ec)) {
       const auto id = entry.path().stem().string();
@@ -472,8 +467,18 @@ namespace debug_sessions {
       }
       const auto size = size_of(entry.path());
       json session {{"id", id}, {"size", size}, {"client", nullptr}, {"start", nullptr}, {"end", nullptr}};
+      // The client's first line tells when it started; the host's first line
+      // only when the file was created, which is later for lines sent late.
+      json created;
       for (const auto &line : read_part(entry.path(), 0, 16 * 1024)) {
-        if (session["start"].is_null() && line.contains("t")) {
+        if (!line.contains("t")) {
+          continue;
+        }
+        if (line.value("k", "") == "h") {
+          if (created.is_null()) {
+            created = line["t"];
+          }
+        } else if (session["start"].is_null()) {
           session["start"] = line["t"];
         }
         if (session["client"].is_null() && line.contains("client") && line["client"].is_string() && !line["client"].get<std::string>().empty()) {
@@ -486,14 +491,18 @@ namespace debug_sessions {
           session["end"] = line["t"];
         }
       }
-      entries.push_back({entry.last_write_time(ec), std::move(session)});
+      if (session["start"].is_null()) {
+        session["start"] = created;
+      }
+      sessions.push_back(std::move(session));
     }
 
-    std::ranges::sort(entries, std::greater {}, &entry_t::time);
-    json sessions = json::array();
-    for (auto &entry : entries) {
-      sessions.push_back(std::move(entry.session));
-    }
+    const auto start = [](const json &session) {
+      return session["start"].is_number() ? session["start"].get<std::int64_t>() : 0;
+    };
+    std::sort(sessions.begin(), sessions.end(), [&](const json &a, const json &b) {
+      return start(a) > start(b);
+    });
     return sessions;
   }
 

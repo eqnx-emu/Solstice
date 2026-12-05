@@ -135,9 +135,20 @@ TEST_F(DebugSessionsTest, ListsSessionsWithClientAndTimes) {
   ASSERT_EQ(sessions.size(), 1u);
   EXPECT_EQ(sessions[0]["id"], "20261205-101010-a1b2");
   EXPECT_EQ(sessions[0]["client"], "Console");
-  EXPECT_EQ(sessions[0]["start"], 900);
+  EXPECT_EQ(sessions[0]["start"], 1000);
   EXPECT_EQ(sessions[0]["end"], 61000);
   EXPECT_EQ(sessions[0]["size"], fs::file_size(dir / "20261205-101010-a1b2.jsonl"));
+}
+
+TEST_F(DebugSessionsTest, ListsSessionsSentLateByTheirOwnStart) {
+  debug_sessions::append(dir, "new", "{\"t\":5000,\"k\":\"s\"}\n", "", 5000);
+  debug_sessions::append(dir, "old", "{\"t\":1000,\"k\":\"s\"}\n", "", 9000);
+
+  const auto sessions = debug_sessions::list(dir);
+  ASSERT_EQ(sessions.size(), 2u);
+  EXPECT_EQ(sessions[0]["id"], "new");
+  EXPECT_EQ(sessions[1]["id"], "old");
+  EXPECT_EQ(sessions[1]["start"], 1000);
 }
 
 TEST_F(DebugSessionsTest, RecorderAddsHostSamplesToActiveSessions) {
