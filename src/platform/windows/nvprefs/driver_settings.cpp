@@ -24,6 +24,103 @@ namespace {
     memcpy_s(dest, NVAPI_UNICODE_STRING_MAX * sizeof(NvU16), src, (wcslen(src) + 1) * sizeof(wchar_t));
   }
 
+  /**
+   * @brief Read a setting of the base profile.
+   *
+   * @param session_handle Driver settings session.
+   * @param setting_id Setting to read.
+   * @param name Setting name used in log messages.
+   * @param profile_handle Receives the base profile handle.
+   * @param setting Receives the setting, or nothing when the driver doesn't have it.
+   * @return True when the setting was read or is absent.
+   */
+  bool get_base_profile_setting(NvDRSSessionHandle session_handle, NvU32 setting_id, const std::string &name, NvDRSProfileHandle &profile_handle, std::optional<NVDRS_SETTING> &setting) {
+    setting.reset();
+    NvAPI_Status status = NvAPI_DRS_GetBaseProfile(session_handle, &profile_handle);
+    if (status != NVAPI_OK) {
+      nvapi_error_message(status);
+      nvprefs::error_message("NvAPI_DRS_GetBaseProfile() failed");
+      return false;
+    }
+
+    NVDRS_SETTING value = {};
+    value.version = NVDRS_SETTING_VER;
+    status = NvAPI_DRS_GetSetting(session_handle, profile_handle, setting_id, &value);
+    if (status == NVAPI_OK) {
+      setting = value;
+    } else if (status != NVAPI_SETTING_NOT_FOUND) {
+      nvapi_error_message(status);
+      nvprefs::error_message("NvAPI_DRS_GetSetting() " + name + " failed");
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * @brief Set a DWORD setting in the base profile.
+   *
+   * @param session_handle Driver settings session.
+   * @param profile_handle Base profile handle.
+   * @param setting_id Setting to change.
+   * @param name Setting name used in log messages.
+   * @param value Value to set.
+   * @return True when the setting was changed.
+   */
+  bool set_base_profile_dword(NvDRSSessionHandle session_handle, NvDRSProfileHandle profile_handle, NvU32 setting_id, const std::string &name, uint32_t value) {
+    NVDRS_SETTING setting = {};
+    setting.version = NVDRS_SETTING_VER1;
+    setting.settingId = setting_id;
+    setting.settingType = NVDRS_DWORD_TYPE;
+    setting.settingLocation = NVDRS_CURRENT_PROFILE_LOCATION;
+    setting.u32CurrentValue = value;
+
+    if (NvAPI_Status status = NvAPI_DRS_SetSetting(session_handle, profile_handle, &setting); status != NVAPI_OK) {
+      nvapi_error_message(status);
+      nvprefs::error_message("NvAPI_DRS_SetSetting() " + name + " failed");
+      return false;
+    }
+
+    nvprefs::info_message("Changed " + name + " to " + std::to_string(value) + " for base profile");
+    return true;
+  }
+
+  /**
+   * @brief Restore a DWORD setting of the base profile from an undo record.
+   * @details Nothing is changed if the setting was modified externally after Sunshine set it.
+   *
+   * @param session_handle Driver settings session.
+   * @param setting_id Setting to restore.
+   * @param name Setting name used in log messages.
+   * @param record Value applied by Sunshine and the value to restore.
+   * @return True when the setting was restored or left alone on purpose.
+   */
+  bool restore_base_profile_dword(NvDRSSessionHandle session_handle, NvU32 setting_id, const std::string &name, const nvprefs::undo_data_t::data_t::opengl_swapchain_t &record) {
+    NvDRSProfileHandle profile_handle = nullptr;
+    std::optional<NVDRS_SETTING> setting;
+    if (!get_base_profile_setting(session_handle, setting_id, name, profile_handle, setting)) {
+      return false;
+    }
+
+    if (!setting || setting->settingLocation != NVDRS_CURRENT_PROFILE_LOCATION || setting->u32CurrentValue != record.our_value) {
+      nvprefs::info_message(name + " has been changed from our value in base profile, not restoring");
+      return true;
+    }
+
+    if (record.undo_value) {
+      if (!set_base_profile_dword(session_handle, profile_handle, setting_id, name, *record.undo_value)) {
+        return false;
+      }
+    } else if (NvAPI_Status status = NvAPI_DRS_DeleteProfileSetting(session_handle, profile_handle, setting_id); status != NVAPI_OK && status != NVAPI_SETTING_NOT_FOUND) {
+      nvapi_error_message(status);
+      nvprefs::error_message("Restoring " + name + " failed");
+      return false;
+    }
+
+    nvprefs::info_message("Restored " + name + " for base profile");
+    return true;
+  }
+
 }  // namespace
 
 namespace nvprefs {
@@ -153,6 +250,10 @@ namespace nvprefs {
       return false;
     }
 
+    if (const auto &low_latency_data = undo_data.get_low_latency(); low_latency_data && !restore_base_profile_low_latency(*low_latency_data)) {
+      return false;
+    }
+
     return true;
   }
 
@@ -163,92 +264,47 @@ namespace nvprefs {
     }
 
     NvDRSProfileHandle profile_handle = nullptr;
-    NvAPI_Status status = NvAPI_DRS_GetBaseProfile(session_handle, &profile_handle);
-    if (status != NVAPI_OK) {
-      nvapi_error_message(status);
-      error_message("NvAPI_DRS_GetBaseProfile() failed");
+    std::optional<NVDRS_SETTING> setting;
+    if (!get_base_profile_setting(session_handle, FRL_FPS_ID, "FRL_FPS", profile_handle, setting)) {
       return false;
     }
-
-    NVDRS_SETTING setting = {};
-    setting.version = NVDRS_SETTING_VER;
-    status = NvAPI_DRS_GetSetting(session_handle, profile_handle, FRL_FPS_ID, &setting);
-    if (status == NVAPI_OK && setting.settingLocation == NVDRS_CURRENT_PROFILE_LOCATION) {
-      previous_value = setting.u32CurrentValue;
-    } else if (status != NVAPI_OK && status != NVAPI_SETTING_NOT_FOUND) {
-      nvapi_error_message(status);
-      error_message("NvAPI_DRS_GetSetting() FRL_FPS failed");
-      return false;
+    if (setting && setting->settingLocation == NVDRS_CURRENT_PROFILE_LOCATION) {
+      previous_value = setting->u32CurrentValue;
     }
 
-    setting = {};
-    setting.version = NVDRS_SETTING_VER1;
-    setting.settingId = FRL_FPS_ID;
-    setting.settingType = NVDRS_DWORD_TYPE;
-    setting.settingLocation = NVDRS_CURRENT_PROFILE_LOCATION;
-    setting.u32CurrentValue = value;
-
-    status = NvAPI_DRS_SetSetting(session_handle, profile_handle, &setting);
-    if (status != NVAPI_OK) {
-      nvapi_error_message(status);
-      error_message("NvAPI_DRS_SetSetting() FRL_FPS failed");
-      return false;
-    }
-
-    info_message("Changed FRL_FPS to " + std::to_string(value) + " for base profile");
-    return true;
+    return set_base_profile_dword(session_handle, profile_handle, FRL_FPS_ID, "FRL_FPS", value);
   }
 
   bool driver_settings_t::restore_base_profile_frame_limiter(const undo_data_t::data_t::opengl_swapchain_t &record) {
+    return session_handle && restore_base_profile_dword(session_handle, FRL_FPS_ID, "FRL_FPS", record);
+  }
+
+  bool driver_settings_t::set_base_profile_low_latency(bool &user_value) {
+    user_value = false;
     if (!session_handle) {
       return false;
     }
 
     NvDRSProfileHandle profile_handle = nullptr;
-    NvAPI_Status status = NvAPI_DRS_GetBaseProfile(session_handle, &profile_handle);
-    if (status != NVAPI_OK) {
-      nvapi_error_message(status);
-      error_message("NvAPI_DRS_GetBaseProfile() failed");
+    std::optional<NVDRS_SETTING> setting;
+    if (!get_base_profile_setting(session_handle, PRERENDERLIMIT_ID, "PRERENDERLIMIT", profile_handle, setting)) {
       return false;
     }
-
-    NVDRS_SETTING setting = {};
-    setting.version = NVDRS_SETTING_VER;
-    status = NvAPI_DRS_GetSetting(session_handle, profile_handle, FRL_FPS_ID, &setting);
-
-    if (status != NVAPI_OK || setting.settingLocation != NVDRS_CURRENT_PROFILE_LOCATION || setting.u32CurrentValue != record.our_value) {
-      if (status == NVAPI_OK || status == NVAPI_SETTING_NOT_FOUND) {
-        info_message("FRL_FPS has been changed from our value in base profile, not restoring");
-        return true;
-      }
-      nvapi_error_message(status);
-      error_message("NvAPI_DRS_GetSetting() FRL_FPS failed");
-      return false;
+    if (setting && is_user_setting(*setting)) {
+      user_value = true;
+      info_message("PRERENDERLIMIT is set to " + std::to_string(setting->u32CurrentValue) + " by the user in base profile, not changing it");
+      return true;
     }
 
-    if (record.undo_value) {
-      setting = {};
-      setting.version = NVDRS_SETTING_VER1;
-      setting.settingId = FRL_FPS_ID;
-      setting.settingType = NVDRS_DWORD_TYPE;
-      setting.settingLocation = NVDRS_CURRENT_PROFILE_LOCATION;
-      setting.u32CurrentValue = *record.undo_value;
-      status = NvAPI_DRS_SetSetting(session_handle, profile_handle, &setting);
-    } else {
-      status = NvAPI_DRS_DeleteProfileSetting(session_handle, profile_handle, FRL_FPS_ID);
-      if (status == NVAPI_SETTING_NOT_FOUND) {
-        status = NVAPI_OK;
-      }
-    }
+    return set_base_profile_dword(session_handle, profile_handle, PRERENDERLIMIT_ID, "PRERENDERLIMIT", low_latency_prerender_limit);
+  }
 
-    if (status != NVAPI_OK) {
-      nvapi_error_message(status);
-      error_message("Restoring FRL_FPS failed");
-      return false;
-    }
+  bool driver_settings_t::restore_base_profile_low_latency(const undo_data_t::data_t::opengl_swapchain_t &record) {
+    return session_handle && restore_base_profile_dword(session_handle, PRERENDERLIMIT_ID, "PRERENDERLIMIT", record);
+  }
 
-    info_message("Restored FRL_FPS for base profile");
-    return true;
+  bool is_user_setting(const NVDRS_SETTING &setting) {
+    return setting.settingLocation == NVDRS_CURRENT_PROFILE_LOCATION && !setting.isCurrentPredefined;
   }
 
   bool driver_settings_t::check_and_modify_global_profile(std::optional<undo_data_t> &undo_data) {

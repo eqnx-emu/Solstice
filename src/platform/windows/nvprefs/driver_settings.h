@@ -36,6 +36,16 @@
 
 namespace nvprefs {
 
+  constexpr uint32_t low_latency_prerender_limit = 1;  ///< Maximum pre-rendered frames for "Low Latency Mode: On".
+
+  /**
+   * @brief Check whether a setting holds a value the user set in the profile it was read from.
+   *
+   * @param setting Setting read from a profile.
+   * @return True when the value is set in that profile and is not the predefined one.
+   */
+  bool is_user_setting(const NVDRS_SETTING &setting);
+
   /**
    * @brief NVIDIA driver profile settings loaded for inspection or modification.
    */
@@ -111,6 +121,24 @@ namespace nvprefs {
      * @return True when the NVIDIA driver-settings operation succeeds.
      */
     bool restore_base_profile_frame_limiter(const undo_data_t::data_t::opengl_swapchain_t &record);
+
+    /**
+     * @brief Set the global (base profile) maximum pre-rendered frames to the "Low Latency Mode: On" value.
+     * @details A value the user set in the base profile is left alone.
+     *
+     * @param user_value Set to true when the user's own value was found and left alone.
+     * @return True when the NVIDIA driver-settings operation succeeds.
+     */
+    bool set_base_profile_low_latency(bool &user_value);
+
+    /**
+     * @brief Restore the global (base profile) maximum pre-rendered frames from an undo record.
+     * @details Nothing is changed if the setting was modified externally after Sunshine set it.
+     *
+     * @param record Value applied by Sunshine and the value to restore.
+     * @return True when the NVIDIA driver-settings operation succeeds.
+     */
+    bool restore_base_profile_low_latency(const undo_data_t::data_t::opengl_swapchain_t &record);
 
   private:
     NvDRSSessionHandle session_handle = nullptr;

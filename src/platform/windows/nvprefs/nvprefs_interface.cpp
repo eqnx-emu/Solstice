@@ -261,6 +261,62 @@ namespace nvprefs {
     }
 
     pimpl->undo_data->clear_frame_limiter();
+    update_undo_file_after_restore();
+    return true;
+  }
+
+  bool nvprefs_interface::apply_low_latency() {
+    if (!pimpl->loaded) {
+      return false;
+    }
+    if (pimpl->undo_data && pimpl->undo_data->get_low_latency()) {
+      return true;
+    }
+
+    bool user_value = false;
+    if (!pimpl->driver_settings.set_base_profile_low_latency(user_value)) {
+      pimpl->driver_settings.load_settings();
+      return false;
+    }
+    if (user_value) {
+      return true;
+    }
+
+    if (!pimpl->undo_data) {
+      pimpl->undo_data = undo_data_t();
+    }
+    pimpl->undo_data->set_low_latency(low_latency_prerender_limit, std::nullopt);
+
+    if (!write_undo_file() || !pimpl->driver_settings.save_settings()) {
+      error_message("Couldn't apply low latency mode");
+      pimpl->undo_data->clear_low_latency();
+      pimpl->driver_settings.load_settings();
+      return false;
+    }
+
+    info_message("Applied low latency mode");
+    return true;
+  }
+
+  bool nvprefs_interface::restore_low_latency() {
+    if (!pimpl->undo_data || !pimpl->undo_data->get_low_latency()) {
+      return true;
+    }
+    if (!pimpl->loaded) {
+      return false;
+    }
+
+    if (!pimpl->driver_settings.restore_base_profile_low_latency(*pimpl->undo_data->get_low_latency()) || !pimpl->driver_settings.save_settings()) {
+      error_message("Couldn't restore low latency mode");
+      return false;
+    }
+
+    pimpl->undo_data->clear_low_latency();
+    update_undo_file_after_restore();
+    return true;
+  }
+
+  void nvprefs_interface::update_undo_file_after_restore() {
     if (pimpl->undo_data->empty()) {
       if (pimpl->undo_file && !pimpl->undo_file->delete_file()) {
         error_message("Couldn't delete undo file");
@@ -270,8 +326,6 @@ namespace nvprefs {
     } else if (pimpl->undo_file) {
       pimpl->undo_file->write_undo_data(*pimpl->undo_data);
     }
-
-    return true;
   }
 
   bool nvprefs_interface::owning_undo_file() const {

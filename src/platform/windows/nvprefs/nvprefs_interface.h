@@ -82,7 +82,28 @@ namespace nvprefs {
      */
     bool restore_frame_limiter();
 
+    /**
+     * @brief Set the driver's global "Low Latency Mode" to On (maximum pre-rendered frames 1).
+     * @details Nothing is changed when the user has set their own value. The previous state is recorded
+     * in the undo file so it is restored even if Sunshine terminates improperly.
+     *
+     * @return True when the NVIDIA preferences operation succeeds or the user's value was kept.
+     */
+    bool apply_low_latency();
+
+    /**
+     * @brief Restore the global maximum pre-rendered frames changed by apply_low_latency().
+     *
+     * @return True when the NVIDIA preferences operation succeeds or there was nothing to restore.
+     */
+    bool restore_low_latency();
+
   private:
+    /**
+     * @brief Delete the undo file when nothing is left to undo, otherwise rewrite it.
+     */
+    void update_undo_file_after_restore();
+
     /**
      * @brief Create the undo file if needed and write the current undo data to it.
      *
