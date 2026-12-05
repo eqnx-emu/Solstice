@@ -6,6 +6,7 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <future>
@@ -530,9 +531,9 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
-      safe::mail_raw_t::event_t<video::bitrate_request_t> bitrate_events;  ///< Event carrying the bitrate the encoder should switch to.
-      std::mutex bitrate_mutex;  ///< Serializes bitrate changes and guards `bitrate`.
-      int bitrate;  ///< Bitrate in Kbps the encoder runs with.
+      safe::mail_raw_t::event_t<std::shared_ptr<video::bitrate_request_t>> bitrate_events;  ///< Event carrying the bitrate the encoder should switch to.
+      std::timed_mutex bitrate_mutex;  ///< Serializes bitrate changes.
+      std::shared_ptr<std::atomic<int>> bitrate;  ///< Bitrate in Kbps the encoder runs with, written by the encode thread.
 
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
@@ -2288,27 +2289,28 @@ namespace stream {
       return session.client_cert;
     }
 
-    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::milliseconds timeout) {
+    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::steady_clock::time_point deadline) {
       if (cert.empty() || session.client_cert != cert) {
         return std::nullopt;
       }
 
-      std::lock_guard lock {session.video.bitrate_mutex};
-      bitrate_change_t change {session.video.bitrate, clamp_bitrate(kbps, session.config.monitor.bitrate, config::video.max_bitrate), false};
-
-      auto applied = std::make_shared<std::promise<bool>>();
-      auto confirmation = applied->get_future();
-      session.video.bitrate_events->raise(video::bitrate_request_t {change.new_kbps, std::move(applied)});
-
-      // A request the encode thread has not taken yet is withdrawn; one it took is answered right after.
-      if (confirmation.wait_for(timeout) != std::future_status::ready && session.video.bitrate_events->try_pop()) {
+      bitrate_change_t change {*session.video.bitrate, clamp_bitrate(kbps, session.config.monitor.bitrate, config::video.max_bitrate), false};
+      std::unique_lock lock {session.video.bitrate_mutex, deadline};
+      if (!lock) {
         return change;
       }
-      if (confirmation.wait_for(timeout) == std::future_status::ready) {
+      change.old_kbps = *session.video.bitrate;
+
+      auto request = std::make_shared<video::bitrate_request_t>();
+      request->kbps = change.new_kbps;
+      request->current = session.video.bitrate;
+      auto confirmation = request->applied.get_future();
+      session.video.bitrate_events->raise(request);
+
+      if (confirmation.wait_until(deadline) == std::future_status::ready) {
         change.applied = confirmation.get();
-      }
-      if (change.applied) {
-        session.video.bitrate = change.new_kbps;
+      } else if (auto expected = video::bitrate_request_t::state_e::pending; request->state.compare_exchange_strong(expected, video::bitrate_request_t::state_e::withdrawn)) {
+        session.video.bitrate_events->try_pop();
       }
       return change;
     }
@@ -2483,8 +2485,8 @@ namespace stream {
 
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-      session->video.bitrate_events = mail->event<video::bitrate_request_t>(mail::bitrate);
-      session->video.bitrate = config.monitor.bitrate;
+      session->video.bitrate_events = mail->event<std::shared_ptr<video::bitrate_request_t>>(mail::bitrate);
+      session->video.bitrate = std::make_shared<std::atomic<int>>(config.monitor.bitrate);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {

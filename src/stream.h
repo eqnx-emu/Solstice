@@ -62,10 +62,10 @@ namespace stream {
   struct bitrate_change_t {
     int old_kbps;  ///< Bitrate before the request, in Kbps.
     int new_kbps;  ///< Bitrate the request asked the encoder for after clamping, in Kbps.
-    bool applied;  ///< Whether the encoder confirmed the change; when false the bitrate stays `old_kbps`.
+    bool applied;  ///< Whether the encoder confirmed the change before the deadline.
   };
 
-  constexpr std::chrono::milliseconds BITRATE_CONFIRM_TIMEOUT {500};  ///< How long a request waits for the encode thread.
+  constexpr std::chrono::milliseconds BITRATE_CONFIRM_TIMEOUT {500};  ///< How long one bitrate request, over all of a client's streams, waits for the encode threads.
 
   namespace session {
     /**
@@ -124,14 +124,15 @@ namespace stream {
     /**
      * @brief Ask the encode thread of a stream to change its video bitrate, when the stream belongs to a client.
      *
+     * @details Waits until the deadline for the encode thread to confirm. A request the encode thread has not taken by
+     * then is withdrawn and the bitrate stays as it was; one it already took is applied and stored by the encode thread.
+     * Requests to the same stream are serialized.
      * @param session Stream session to change.
      * @param cert PEM certificate of the client asking for the change.
-     * @details Waits for the encode thread to confirm. Without a confirmation in time the request is withdrawn and the
-     * bitrate stays as it was. Requests to the same stream are serialized.
      * @param kbps Requested bitrate in Kbps, clamped with clamp_bitrate().
-     * @param timeout How long to wait for the encode thread.
+     * @param deadline When to stop waiting for the encode thread.
      * @return Outcome of the change, or nothing when the stream belongs to another client.
      */
-    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::milliseconds timeout = BITRATE_CONFIRM_TIMEOUT);
+    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::steady_clock::time_point deadline);
   }  // namespace session
 }  // namespace stream

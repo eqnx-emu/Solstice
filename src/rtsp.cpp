@@ -12,6 +12,7 @@ extern "C" {
 // standard includes
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <format>
 #include <set>
 #include <unordered_map>
@@ -649,9 +650,10 @@ namespace rtsp_stream {
       }
 
       // Waiting for the encode threads happens outside the slot lock so RTSP and session cleanup are not held up.
+      const auto deadline = std::chrono::steady_clock::now() + stream::BITRATE_CONFIRM_TIMEOUT;
       std::vector<stream::bitrate_change_t> changes;
       for (const auto &session : sessions) {
-        if (auto change = stream::session::change_bitrate(*session, cert, kbps)) {
+        if (auto change = stream::session::change_bitrate(*session, cert, kbps, deadline)) {
           changes.push_back(*change);
         }
       }

@@ -2473,7 +2473,7 @@ namespace video {
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-    auto bitrate_events = mail->event<bitrate_request_t>(mail::bitrate);
+    auto bitrate_events = mail->event<std::shared_ptr<bitrate_request_t>>(mail::bitrate);
 
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
@@ -2550,16 +2550,21 @@ namespace video {
     }
   }
 
-  void apply_bitrate_request(encode_session_t &session, config_t &config, const bitrate_request_t &request) {
+  void apply_bitrate_request(encode_session_t &session, config_t &config, bitrate_request_t &request) {
+    if (auto expected = bitrate_request_t::state_e::pending; !request.state.compare_exchange_strong(expected, bitrate_request_t::state_e::taken)) {
+      return;
+    }
+
     const bool applied = request.kbps == config.bitrate || session.set_bitrate(request.kbps);
     if (applied) {
       config.bitrate = request.kbps;
+      if (request.current) {
+        *request.current = request.kbps;
+      }
     } else {
       BOOST_LOG(warning) << "Encoder could not change the bitrate to "sv << request.kbps << " Kbps"sv;
     }
-    if (request.applied) {
-      request.applied->set_value(applied);
-    }
+    request.applied.set_value(applied);
   }
 
   /**

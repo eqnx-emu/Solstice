@@ -1498,8 +1498,9 @@ namespace nvhttp {
    * @param live_bitrate Whether the encoder can change its bitrate while streaming.
    * @param change Applies a valid bitrate to the client's streams and returns the outcome for each, empty when the
    * client has no running stream.
-   * @return Reply with status 200 and the applied `kbps`, 400 for a bad `kbps`, 501 when the encoder can't change its
-   * bitrate while streaming, 409 when the client has no running stream or 503 when an encoder did not confirm.
+   * @return Reply with status 200 and the `kbps` applied to the client's streams, 400 for a bad `kbps`, 501 when the
+   * encoder can't change its bitrate while streaming, 409 when the client has no running stream or 503 when no encoder
+   * confirmed the change. With several streams, 200 means at least one of them changed.
    */
   pt::ptree bitrate_reply(std::string_view kbps_arg, bool live_bitrate, const std::function<std::vector<stream::bitrate_change_t>(int)> &change) {
     pt::ptree tree;
@@ -1525,14 +1526,15 @@ namespace nvhttp {
       return tree;
     }
 
-    if (!std::ranges::all_of(changes, &stream::bitrate_change_t::applied)) {
+    const auto applied = std::ranges::find_if(changes, &stream::bitrate_change_t::applied);
+    if (applied == changes.end()) {
       tree.put("root.<xmlattr>.status_code", 503);
       tree.put("root.<xmlattr>.status_message", "The encoder did not apply the bitrate");
       return tree;
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.<xmlattr>.kbps", changes.back().new_kbps);
+    tree.put("root.<xmlattr>.kbps", applied->new_kbps);
     return tree;
   }
 
@@ -1568,7 +1570,7 @@ namespace nvhttp {
         if (change.applied) {
           BOOST_LOG(info) << "Video bitrate of "sv << client_name << ": "sv << change.old_kbps << " -> "sv << change.new_kbps << " Kbps"sv;
         } else {
-          BOOST_LOG(warning) << "Video bitrate of "sv << client_name << " stays "sv << change.old_kbps << " Kbps, the encoder did not apply "sv << change.new_kbps << " Kbps"sv;
+          BOOST_LOG(warning) << "Video bitrate of "sv << client_name << ": the encoder did not confirm "sv << change.old_kbps << " -> "sv << change.new_kbps << " Kbps in time"sv;
         }
       }
       return changes;
