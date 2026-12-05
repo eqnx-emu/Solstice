@@ -123,4 +123,46 @@ TEST(ViiperGamepadTest, DecodesHdRumble) {
   EXPECT_NEAR(full.second, 32767, 200);
 }
 
+/**
+ * @brief Every attempt outcome has the name the web UI translates.
+ */
+TEST(ViiperGamepadTest, NamesAttemptOutcomes) {
+  using enum platf::viiper::attempt_e;
+  using platf::viiper::attempt_name;
+  EXPECT_EQ(attempt_name(none), "none");
+  EXPECT_EQ(attempt_name(created), "created");
+  EXPECT_EQ(attempt_name(library_missing), "library_missing");
+  EXPECT_EQ(attempt_name(library_invalid), "library_invalid");
+  EXPECT_EQ(attempt_name(server_failed), "server_failed");
+  EXPECT_EQ(attempt_name(bus_failed), "bus_failed");
+  EXPECT_EQ(attempt_name(device_failed), "device_failed");
+  EXPECT_EQ(attempt_name(static_cast<platf::viiper::attempt_e>(99)), "none");
+}
+
+/**
+ * @brief Without libVIIPER.dll the attempt fails, is recorded with its fallback, and a new attempt clears the fallback.
+ */
+TEST(ViiperGamepadTest, RecordsMissingLibraryAndFallback) {
+  if (platf::viiper::status().library_present) {
+    GTEST_SKIP() << "libVIIPER.dll is next to the test executable";
+  }
+
+  platf::viiper::context_t context;
+  EXPECT_EQ(context.alloc_gamepad({.globalIndex = -1}, nullptr), -1);
+  EXPECT_EQ(context.alloc_gamepad({.globalIndex = 0}, nullptr), -1);
+  auto status = platf::viiper::status();
+  EXPECT_FALSE(status.library_present);
+  EXPECT_EQ(status.last_attempt, platf::viiper::attempt_e::library_missing);
+  EXPECT_GT(status.last_attempt_time, 0);
+  EXPECT_TRUE(status.fallback.empty());
+
+  platf::viiper::record_fallback("ds4");
+  EXPECT_EQ(platf::viiper::status().fallback, "ds4");
+
+  EXPECT_EQ(context.alloc_gamepad({.globalIndex = 0}, nullptr), -1);
+  status = platf::viiper::status();
+  EXPECT_EQ(status.last_attempt, platf::viiper::attempt_e::library_missing);
+  EXPECT_TRUE(status.fallback.empty());
+}
+
 #endif

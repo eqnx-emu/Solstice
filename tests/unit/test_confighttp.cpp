@@ -1926,8 +1926,23 @@ TEST_F(ConfigHttpTest, VirtualInputStatusReturnsBothBackends) {
   const auto body = nlohmann::json::parse(response->content.string());
   ASSERT_TRUE(body.contains("virtualhid"));
   ASSERT_TRUE(body.contains("vigembus"));
+  ASSERT_TRUE(body.contains("viiper"));
   EXPECT_TRUE(body.at("virtualhid").contains("installed"));
   EXPECT_TRUE(body.at("vigembus").contains("installed"));
+}
+
+TEST(ConfigHttpLicenseStatusTest, ViiperStatusReportsEveryPrerequisite) {
+  const auto viiper = confighttp::get_viiper_status();
+  EXPECT_EQ(viiper.at("gamepad_driver").get<std::string>(), config::input.gamepad_driver);
+  EXPECT_TRUE(viiper.at("library_present").is_boolean());
+  EXPECT_TRUE(viiper.at("usbip_present").is_boolean());
+  EXPECT_TRUE(viiper.at("last_attempt").is_string());
+  EXPECT_TRUE(viiper.at("last_attempt_time").is_number_integer());
+  EXPECT_TRUE(viiper.at("fallback").is_string());
+#ifndef _WIN32
+  EXPECT_FALSE(viiper.at("library_present").get<bool>());
+  EXPECT_EQ(viiper.at("last_attempt").get<std::string>(), "none");
+#endif
 }
 
 TEST_F(ConfigHttpTest, PermissionsEndpointRequiresAuthenticationAndCsrf) {

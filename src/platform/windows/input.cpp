@@ -680,6 +680,7 @@ namespace platf {
       BOOST_LOG(info) << "Gamepad "sv << id.globalIndex << " uses the running app's gamepad type: "sv << gamepad;
     }
 
+    bool viiper_failed = false;
     if (viiper::should_emulate_ns2pro(config::input.gamepad_driver, gamepad, metadata.type)) {
       if (!raw->viiper) {
         raw->viiper = std::make_unique<viiper::context_t>();
@@ -687,7 +688,8 @@ namespace platf {
       if (raw->viiper->alloc_gamepad(id, feedback_queue) == 0) {
         return 0;
       }
-      BOOST_LOG(warning) << "Switch controller emulation through libVIIPER failed; falling back to ViGEmBus"sv;
+      viiper_failed = true;
+      BOOST_LOG(warning) << "Switch controller emulation through libVIIPER failed; falling back to ViGEmBus. See Troubleshooting in the web UI"sv;
     }
 
     if (!should_allocate_vigembus_gamepad(use_virtualhid)) {
@@ -742,7 +744,11 @@ namespace platf {
       }
     }
 
-    return raw->vigem->alloc_gamepad_internal(id, feedback_queue, selectedGamepadType);
+    const auto result = raw->vigem->alloc_gamepad_internal(id, feedback_queue, selectedGamepadType);
+    if (viiper_failed && result == 0) {
+      viiper::record_fallback(selectedGamepadType == DualShock4Wired ? "ds4"sv : "x360"sv);
+    }
+    return result;
   }
 
   int rebind_gamepad(input_t &input, const gamepad_id_t &id, feedback_queue_t feedback_queue) {

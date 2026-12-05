@@ -35,6 +35,7 @@
 #ifdef _WIN32
   #include "platform/windows/misc.h"
   #include "platform/windows/utf_utils.h"
+  #include "platform/windows/viiper_gamepad.h"
 
   #include <Windows.h>
 #elif defined(__APPLE__)
@@ -2431,6 +2432,26 @@ namespace confighttp {
     return output_tree;
   }
 
+  nlohmann::json get_viiper_status() {
+    nlohmann::json output_tree;
+    output_tree["gamepad_driver"] = config::input.gamepad_driver;
+#ifdef _WIN32
+    const auto status = platf::viiper::status();
+    output_tree["library_present"] = status.library_present;
+    output_tree["usbip_present"] = status.usbip_present;
+    output_tree["last_attempt"] = platf::viiper::attempt_name(status.last_attempt);
+    output_tree["last_attempt_time"] = status.last_attempt_time;
+    output_tree["fallback"] = status.fallback;
+#else
+    output_tree["library_present"] = false;
+    output_tree["usbip_present"] = false;
+    output_tree["last_attempt"] = "none";
+    output_tree["last_attempt_time"] = 0;
+    output_tree["fallback"] = "";
+#endif
+    return output_tree;
+  }
+
   /**
    * @brief Get virtual input driver version and installation status.
    * @param response The HTTP response object.
@@ -2448,6 +2469,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["virtualhid"] = get_virtualhid_driver_status();
     output_tree["vigembus"] = get_vigembus_driver_status();
+    output_tree["viiper"] = get_viiper_status();
     send_response(response, output_tree);
   }
 

@@ -182,6 +182,14 @@ namespace confighttp {
    */
   nlohmann::json get_vigembus_driver_status();
 
+  /**
+   * @brief Build the Switch controller (VIIPER) prerequisites and last attempt.
+   *
+   * @return Status JSON with `gamepad_driver`, `library_present`, `usbip_present`, `last_attempt`,
+   *         `last_attempt_time` and `fallback`.
+   */
+  nlohmann::json get_viiper_status();
+
   void getVirtualInputStatus(const resp_https_t &response, const req_https_t &request);
 
   /**

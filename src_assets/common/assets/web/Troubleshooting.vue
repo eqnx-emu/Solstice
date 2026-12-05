@@ -243,6 +243,58 @@
           </div>
         </section>
 
+        <section class="viiper-section" aria-labelledby="viiper" v-if="platform === 'windows' && gamepadDriver !== 'none'">
+          <div class="virtual-gamepad-section-heading">
+            <div>
+              <h3 id="viiper" class="h4 mb-1">{{ $t('troubleshooting.viiper_title') }}</h3>
+              <p class="mb-0">{{ $t('troubleshooting.viiper_desc') }}</p>
+            </div>
+          </div>
+          <div class="table-responsive viiper-table-shell">
+            <table class="table align-middle mb-0">
+              <tbody>
+                <tr v-for="item in viiperItems" :key="item.id" :id="'viiper-' + item.id">
+                  <th scope="row">
+                    <strong>{{ $t('troubleshooting.viiper_' + item.id) }}</strong>
+                    <p class="permission-detail mb-0">
+                      {{ $t('troubleshooting.viiper_' + item.id + (item.ok ? '_ok' : '_missing')) }}
+                    </p>
+                  </th>
+                  <td>
+                    <span class="status-icon driver-status-icon"
+                          :class="item.ok ? 'status-icon-success' : 'status-icon-danger'"
+                          :title="$t(item.ok ? 'troubleshooting.viiper_ready' : 'troubleshooting.viiper_needed')">
+                      <check-circle v-if="item.ok" :size="20" aria-hidden="true"></check-circle>
+                      <x-circle v-else :size="20" aria-hidden="true"></x-circle>
+                      <span class="visually-hidden">{{ $t(item.ok ? 'troubleshooting.viiper_ready' : 'troubleshooting.viiper_needed') }}</span>
+                    </span>
+                  </td>
+                  <td class="driver-download-column">
+                    <template v-if="!item.ok">
+                      <RouterLink v-if="item.config" class="btn btn-outline-primary driver-download-button" to="/config#gamepad_driver">
+                        <gamepad-2 :size="17"></gamepad-2>
+                        {{ $t('troubleshooting.change_gamepad_driver') }}
+                      </RouterLink>
+                      <a v-for="link in item.links" :key="link.url"
+                         class="btn btn-outline-primary driver-download-button"
+                         :href="link.url" target="_blank" rel="noopener noreferrer">
+                        <download :size="17"></download>
+                        {{ $t(link.label) }}
+                      </a>
+                    </template>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="viiper-last-attempt mt-3 mb-0" :class="{ 'text-danger': viiperAttemptFailed }">
+            <strong>{{ $t('troubleshooting.viiper_last_attempt') }}</strong>
+            {{ $t('troubleshooting.viiper_attempt_' + viiper.last_attempt) }}
+            <template v-if="viiper.last_attempt_time">({{ new Date(viiper.last_attempt_time * 1000).toLocaleString() }})</template>
+            <template v-if="viiper.fallback">{{ $t('troubleshooting.viiper_fallback_' + viiper.fallback) }}</template>
+          </p>
+        </section>
+
         <section class="virtualhid-license-section" aria-labelledby="virtualhid-license" v-if="showVirtualhid">
           <div class="virtualhid-license-heading">
             <div>
@@ -569,6 +621,14 @@
             minimum_version: '',
             supported_versions: '',
           },
+          viiper: {
+            library_present: false,
+            usbip_present: false,
+            gamepad_driver: '',
+            last_attempt: 'none',
+            last_attempt_time: 0,
+            fallback: '',
+          },
           currentLogIndex: -1,
           logLines: [],
         };
@@ -590,6 +650,30 @@
 
         showVigembus() {
           return this.platform === 'windows' && this.gamepadDriver !== 'none' && this.gamepadDriver !== 'virtualhid';
+        },
+
+        /** What the Switch controller needs, each with where to get it when missing. */
+        viiperItems() {
+          return [
+            {
+              id: 'library',
+              ok: this.viiper.library_present,
+              links: [
+                { url: 'https://github.com/eqnx-emu/Solstice/releases/latest', label: 'troubleshooting.viiper_get_solstice' },
+                { url: 'https://github.com/Alia5/VIIPER/releases', label: 'troubleshooting.viiper_get_library' },
+              ],
+            },
+            {
+              id: 'usbip',
+              ok: this.viiper.usbip_present,
+              links: [{ url: 'https://github.com/vadimgrn/usbip-win2/releases/latest', label: 'troubleshooting.driver_download' }],
+            },
+            { id: 'driver', ok: this.gamepadDriver === 'viiper', config: true, links: [] },
+          ];
+        },
+
+        viiperAttemptFailed() {
+          return !['none', 'created'].includes(this.viiper.last_attempt);
         },
 
         showVirtualhidBenefits() {
@@ -971,6 +1055,7 @@
             .then((r) => {
               const virtualhid = r.virtualhid || {};
               const vigembus = r.vigembus || {};
+              const viiper = r.viiper || {};
               this.virtualhid = {
                 installed: virtualhid.installed || false,
                 version: virtualhid.version || '',
@@ -984,6 +1069,14 @@
                 version_compatible: vigembus.version_compatible || false,
                 minimum_version: vigembus.minimum_version || '',
                 supported_versions: vigembus.supported_versions || '',
+              };
+              this.viiper = {
+                library_present: viiper.library_present || false,
+                usbip_present: viiper.usbip_present || false,
+                gamepad_driver: viiper.gamepad_driver || '',
+                last_attempt: viiper.last_attempt || 'none',
+                last_attempt_time: viiper.last_attempt_time || 0,
+                fallback: viiper.fallback || '',
               };
             })
             .catch((err) => {

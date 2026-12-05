@@ -17,9 +17,10 @@ import en from '../../src_assets/common/assets/web/public/assets/locale/en.json'
  * @param {object} licenseStatus License status overrides.
  * @param {Array} permissions Platform permissions.
  * @param {object|null} i18n Optional Vue I18n plugin.
+ * @param {object|undefined} viiper Switch controller status.
  * @return {Promise<object>} Mounted troubleshooting wrapper.
  */
-async function mountTroubleshooting(platform, gamepadDriver, licenseStatus = {}, permissions = [], i18n = null) {
+async function mountTroubleshooting(platform, gamepadDriver, licenseStatus = {}, permissions = [], i18n = null, viiper = undefined) {
   vi.stubGlobal('fetch', vi.fn(async (url) => {
     if (url === '/api/config') {
       return { json: async () => ({ platform, gamepad_driver: gamepadDriver }) }
@@ -34,6 +35,7 @@ async function mountTroubleshooting(platform, gamepadDriver, licenseStatus = {},
             supported_versions: '>= 2026.914.1218',
           },
           vigembus: { installed: false },
+          viiper,
         }),
       }
     }
@@ -273,6 +275,79 @@ describe('virtual input troubleshooting', () => {
     expect(unsupportedStatus.attributes('title')).toBe('troubleshooting.driver_status_unsupported')
     expect(unsupportedStatus.get('.visually-hidden').text()).toBe('troubleshooting.driver_status_unsupported')
     wrapper.unmount()
+  })
+
+  it('hides the Switch controller section off Windows and with gamepads disabled', async () => {
+    for (const [platform, driver] of [['macos', 'all'], ['windows', 'none']]) {
+      const wrapper = await mountTroubleshooting(platform, driver)
+      expect(wrapper.find('.viiper-section').exists()).toBe(false)
+      wrapper.unmount()
+    }
+  })
+
+  it('links each missing Switch controller prerequisite and explains the fallback', async () => {
+    const wrapper = await mountTroubleshooting('windows', 'all', {}, [], null, {
+      library_present: false,
+      usbip_present: false,
+      gamepad_driver: 'all',
+      last_attempt: 'library_missing',
+      last_attempt_time: 1764961200,
+      fallback: 'ds4',
+    })
+
+    const icons = wrapper.findAll('.viiper-section tbody .status-icon')
+    expect(icons.map(icon => icon.classes().includes('status-icon-danger'))).toEqual([true, true, true])
+    expect(wrapper.findAll('#viiper-library a').map(a => a.attributes('href'))).toEqual([
+      'https://github.com/eqnx-emu/Solstice/releases/latest',
+      'https://github.com/Alia5/VIIPER/releases',
+    ])
+    expect(wrapper.get('#viiper-usbip a').attributes('href')).toBe('https://github.com/vadimgrn/usbip-win2/releases/latest')
+    expect(wrapper.find('#viiper-driver router-link-stub').exists()).toBe(true)
+    expect(wrapper.get('#viiper-library').text()).toContain('troubleshooting.viiper_library_missing')
+    const attempt = wrapper.get('.viiper-last-attempt')
+    expect(attempt.classes()).toContain('text-danger')
+    expect(attempt.text()).toContain('troubleshooting.viiper_attempt_library_missing')
+    expect(attempt.text()).toContain('troubleshooting.viiper_fallback_ds4')
+    wrapper.unmount()
+  })
+
+  it('shows a ready Switch controller without download links', async () => {
+    const wrapper = await mountTroubleshooting('windows', 'viiper', {}, [], null, {
+      library_present: true,
+      usbip_present: true,
+      gamepad_driver: 'viiper',
+      last_attempt: 'created',
+      last_attempt_time: 1764961200,
+      fallback: '',
+    })
+
+    const icons = wrapper.findAll('.viiper-section tbody .status-icon')
+    expect(icons.map(icon => icon.classes().includes('status-icon-success'))).toEqual([true, true, true])
+    expect(wrapper.findAll('.viiper-section a')).toHaveLength(0)
+    const attempt = wrapper.get('.viiper-last-attempt')
+    expect(attempt.classes()).not.toContain('text-danger')
+    expect(attempt.text()).toContain('troubleshooting.viiper_attempt_created')
+    expect(attempt.text()).not.toContain('fallback')
+    wrapper.unmount()
+  })
+
+  it('treats a missing Switch controller status as not ready', async () => {
+    const wrapper = await mountTroubleshooting('windows', 'all')
+
+    expect(wrapper.vm.viiper).toEqual({
+      library_present: false, usbip_present: false, gamepad_driver: '', last_attempt: 'none', last_attempt_time: 0, fallback: '',
+    })
+    expect(wrapper.get('.viiper-last-attempt').text()).toContain('troubleshooting.viiper_attempt_none')
+    wrapper.unmount()
+  })
+
+  it('has every Switch controller text in English and Portuguese', async () => {
+    const ptBR = (await import('../../src_assets/common/assets/web/public/assets/locale/pt_BR.json')).default
+    const keys = Object.keys(en.troubleshooting).filter(key => key.startsWith('viiper_'))
+    expect(keys.length).toBeGreaterThan(20)
+    for (const key of keys) {
+      expect(ptBR.troubleshooting[key], key).toBeTruthy()
+    }
   })
 
   it('shows distinct icons for granted, unrequested, and unknown permissions', async () => {
