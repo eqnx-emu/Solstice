@@ -41,6 +41,7 @@ below, the [Sunshine documentation](https://docs.lizardbyte.dev/projects/sunshin
 ### 🖥️ Streaming
 
 * The NVIDIA driver frame rate limiter is capped to the stream's FPS while streaming, and restored afterwards.
+* Optionally, the NVIDIA driver's Low Latency Mode is set to On while streaming, and restored afterwards.
 * Display modes are kept across display power-off, and transient display loss no longer ends the stream.
 
 ### 🖥️ Virtual display
@@ -83,6 +84,7 @@ below, the [Sunshine documentation](https://docs.lizardbyte.dev/projects/sunshin
 | `gamepad_driver`                | `sunshine.conf`             | `viiper` enables Switch controller emulation |
 | `gamepad`                       | `sunshine.conf`             | `auto`, `switch`, `x360`, `ds4`           |
 | `nvenc_frame_limiter`           | `sunshine.conf`             | `enabled` caps the NVIDIA frame limiter to the stream FPS |
+| `nvenc_low_latency`             | `sunshine.conf`             | `enabled` sets NVIDIA Low Latency Mode to On while streaming |
 | `gamepad` (per app)             | `apps.json` / Applications  | empty (global), `auto`, `switch`, `x360`, `ds4` |
 
 ## 🛠️ Building

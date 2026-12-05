@@ -2812,6 +2812,33 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### nvenc_low_latency
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            While a client is streaming, set the NVIDIA driver's global "Low Latency Mode" to On (maximum pre-rendered
+            frames 1, base profile). The previous state is restored when the last stream ends, or on the next Solstice
+            start if it terminated improperly. A value you already set in the base profile is left alone, and games
+            with a value in their own NVIDIA application profile keep it.
+            @note{Applies to Windows with NVIDIA GPUs only.}
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            disabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            nvenc_low_latency = enabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### nvenc_h264_cavlc
 
 <table>
