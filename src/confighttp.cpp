@@ -1880,6 +1880,7 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["lines"] = debug_sessions::parse_lines(file_handler::read_file(file.string().c_str()));
     output_tree["summary"] = debug_sessions::summarize(output_tree["lines"]);
+    output_tree["summary"]["unclosed"] = output_tree["summary"]["unclosed"].get<bool>() && !debug_sessions::receiving(file);
     send_response(response, output_tree);
   }
 

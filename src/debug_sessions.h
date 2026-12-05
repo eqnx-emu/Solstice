@@ -112,10 +112,19 @@ namespace debug_sessions {
   std::jthread start_recorder();
 
   /**
+   * @brief Tell whether a session file was written in the last 30 seconds, so its console may still be sending it.
+   *
+   * @param file Session file.
+   * @return True when the file changed less than 30 seconds ago.
+   */
+  bool receiving(const std::filesystem::path &file);
+
+  /**
    * @brief Sessions stored in a folder, newest first.
    *
    * @param dir Debug folder.
-   * @return One object per session: `id`, `client`, `start`, `end` (Unix ms or null) and `size` (bytes).
+   * @return One object per session: `id`, `client`, `start`, `end` (Unix ms or null), `size` (bytes) and `unclosed`
+   * (a stream has no `stream_end` and the file is no longer being written, see receiving()).
    */
   nlohmann::json list(const std::filesystem::path &dir);
 
@@ -129,12 +138,14 @@ namespace debug_sessions {
 
   /**
    * @brief Find the worst moments of a session and what changed around each.
-   * @details Up to three moments each for the highest `total_ms`, the lowest `shown_fps` and the highest loss,
-   * at least 10 seconds apart. Each moment lists the events within 10 seconds and the console, network, video and
-   * host fields that differ from 10 seconds before.
+   * @details Up to three moments each for the highest `total_ms`, the lowest `shown_fps`, the highest `gap_ms` and
+   * the highest loss, at least 10 seconds apart and with different values. The first 3 seconds after each stream start
+   * and the last 3 seconds before each stream end are skipped. Each moment has the sample's `gap_ms` when sent, the
+   * events within 10 seconds and the console, network, video and host fields that differ from 10 seconds before.
    *
    * @param lines Line objects of one session, from parse_lines().
-   * @return Object with `duration_s`, averages, counts and `worst` (array of moments).
+   * @return Object with `duration_s`, averages, counts, `unclosed` (a `stream_start` without its `stream_end`) and
+   * `worst` (array of moments).
    */
   nlohmann::json summarize(const nlohmann::json &lines);
 }  // namespace debug_sessions

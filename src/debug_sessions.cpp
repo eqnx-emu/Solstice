@@ -11,8 +11,8 @@
 #include <condition_variable>
 #include <fstream>
 #include <map>
-#include <set>
 #include <mutex>
+#include <set>
 
 // local includes
 #include "config.h"
@@ -314,9 +314,72 @@ namespace debug_sessions {
       return changes;
     }
 
-    void pick_worst(json &worst, const char *field, bool highest, const std::vector<const json *> &samples, const std::vector<const json *> &host, const std::vector<const json *> &events) {
-      std::vector<const json *> candidates;
+    std::int64_t time_of(const json *line) {
+      return (*line)["t"].get<std::int64_t>();
+    }
+
+    /**
+     * @brief True when a stream_start is followed by another stream_start or by the end, without a stream_end.
+     */
+    bool unclosed(const std::vector<const json *> &events) {
+      bool open = false;
+      for (const auto *event : events) {
+        const auto ev = event->value("ev", "");
+        if (ev == "stream_start" && open) {
+          return true;
+        }
+        if (ev == "stream_start" || ev == "stream_end") {
+          open = ev == "stream_start";
+        }
+      }
+      return open;
+    }
+
+    /**
+     * @brief Samples away from the edges of their stream: not in the first 3 seconds after a stream_start (or the
+     * first sample) nor in the last 3 seconds before a stream_end (or the last sample before the next start).
+     */
+    std::vector<const json *> steady_samples(const std::vector<const json *> &samples, const std::vector<const json *> &events) {
+      std::vector<const json *> steady;
+      std::vector<const json *> segment;
+      std::optional<std::int64_t> start;
+      const auto close = [&](std::optional<std::int64_t> end) {
+        if (segment.empty()) {
+          return;
+        }
+        const auto from = start.value_or(time_of(segment.front()));
+        const auto to = end.value_or(time_of(segment.back()));
+        for (const auto *sample : segment) {
+          if (time_of(sample) - from > 3000 && to - time_of(sample) >= 3000) {
+            steady.push_back(sample);
+          }
+        }
+        segment.clear();
+      };
+
+      auto event = events.begin();
+      const auto boundary = [&event]() {
+        const auto ev = (*event)->value("ev", "");
+        return ev == "stream_start" || ev == "stream_end" ? ev : ""s;
+      };
       for (const auto *sample : samples) {
+        for (; event != events.end() && time_of(*event) <= time_of(sample); ++event) {
+          const auto ev = boundary();
+          if (!ev.empty()) {
+            close(ev == "stream_end" ? std::optional {time_of(*event)} : std::nullopt);
+            start = ev == "stream_start" ? std::optional {time_of(*event)} : std::nullopt;
+          }
+        }
+        segment.push_back(sample);
+      }
+      for (; event != events.end() && boundary().empty(); ++event) {}
+      close(event != events.end() && boundary() == "stream_end" ? std::optional {time_of(*event)} : std::nullopt);
+      return steady;
+    }
+
+    void pick_worst(json &worst, const char *field, bool highest, const std::vector<const json *> &steady, const std::vector<const json *> &samples, const std::vector<const json *> &host, const std::vector<const json *> &events) {
+      std::vector<const json *> candidates;
+      for (const auto *sample : steady) {
         if (sample->contains(field) && (*sample)[field].is_number() && (!highest || (*sample)[field].get<double>() > 0)) {
           candidates.push_back(sample);
         }
@@ -327,16 +390,21 @@ namespace debug_sessions {
         return highest ? x > y : x < y;
       });
 
-      std::vector<std::int64_t> picked;
+      std::vector<const json *> picked;
       for (const auto *sample : candidates) {
-        const auto t = (*sample)["t"].get<std::int64_t>();
-        if (std::ranges::any_of(picked, [t](std::int64_t other) {
-              return std::abs(other - t) < 10000;
+        const auto t = time_of(sample);
+        // A value already listed, or one less than 10 seconds away, is the same moment.
+        if (std::ranges::any_of(picked, [&](const json *other) {
+              return std::abs(time_of(other) - t) < 10000 || (*other)[field] == (*sample)[field];
             })) {
           continue;
         }
-        picked.push_back(t);
-        worst.push_back({{"field", field}, {"t", t}, {"value", (*sample)[field]}, {"changes", changes_at(t, samples, host, events)}});
+        picked.push_back(sample);
+        json moment {{"field", field}, {"t", t}, {"value", (*sample)[field]}, {"changes", changes_at(t, samples, host, events)}};
+        if (sample->contains("gap_ms") && (*sample)["gap_ms"].is_number()) {
+          moment["gap_ms"] = (*sample)["gap_ms"];
+        }
+        worst.push_back(std::move(moment));
         if (picked.size() == 3) {
           break;
         }
@@ -479,6 +547,12 @@ namespace debug_sessions {
     return std::jthread {record};
   }
 
+  bool receiving(const fs::path &file) {
+    std::error_code ec;
+    const auto written = fs::last_write_time(file, ec);
+    return !ec && fs::file_time_type::clock::now() - written < 30s;
+  }
+
   json list(const fs::path &dir) {
     json sessions = json::array();
     std::error_code ec;
@@ -516,6 +590,23 @@ namespace debug_sessions {
       if (session["start"].is_null()) {
         session["start"] = created;
       }
+
+      std::vector<json> stream_events;
+      std::ifstream in(entry.path(), std::ios::binary);
+      for (std::string line; std::getline(in, line);) {
+        if (line.find("\"stream_") == std::string::npos) {
+          continue;
+        }
+        if (auto value = json::parse(line, nullptr, false); client_line(value) && value["k"] == "e" && value.contains("t") && value["t"].is_number_integer()) {
+          stream_events.push_back(std::move(value));
+        }
+      }
+      std::vector<const json *> events;
+      for (const auto &event : stream_events) {
+        events.push_back(&event);
+      }
+      std::ranges::stable_sort(events, {}, time_of);
+      session["unclosed"] = unclosed(events) && !receiving(entry.path());
       sessions.push_back(std::move(session));
     }
 
@@ -576,10 +667,12 @@ namespace debug_sessions {
       }
     }
 
+    const auto steady = steady_samples(samples, events);
     json worst = json::array();
-    pick_worst(worst, "total_ms", true, samples, host, events);
-    pick_worst(worst, "shown_fps", false, samples, host, events);
-    pick_worst(worst, "loss_pct", true, samples, host, events);
+    pick_worst(worst, "total_ms", true, steady, samples, host, events);
+    pick_worst(worst, "shown_fps", false, steady, samples, host, events);
+    pick_worst(worst, "gap_ms", true, steady, samples, host, events);
+    pick_worst(worst, "loss_pct", true, steady, samples, host, events);
 
     return {
       {"duration_s", first ? (*last - *first) / 1000 : 0},
@@ -593,6 +686,7 @@ namespace debug_sessions {
       {"avg_total_ms", optional_json(average(samples, "total_ms"))},
       {"avg_kbps_real", optional_json(average(samples, "kbps_real"))},
       {"avg_host_enc_ms", optional_json(average(host, "enc_ms"))},
+      {"unclosed", unclosed(events)},
       {"worst", std::move(worst)},
     };
   }
