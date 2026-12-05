@@ -27,6 +27,7 @@ extern "C" {
 // local includes
 #include "cbs.h"
 #include "config.h"
+#include "debug_sessions.h"
 #include "display_device.h"
 #include "globals.h"
 #include "input.h"
@@ -1972,13 +1973,16 @@ namespace video {
    * @return 0 when the frame is encoded and queued; nonzero on encoder failure.
    */
   int encode(int64_t frame_nr, encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, stream::session_t *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+    const auto encode_start = std::chrono::steady_clock::now();
+    int result = -1;
     if (auto avcodec_session = dynamic_cast<avcodec_encode_session_t *>(&session)) {
-      return encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp);
+      result = encode_avcodec(frame_nr, *avcodec_session, packets, channel_data, frame_timestamp);
     } else if (auto nvenc_session = dynamic_cast<nvenc_encode_session_t *>(&session)) {
-      return encode_nvenc(frame_nr, *nvenc_session, packets, channel_data, frame_timestamp);
+      result = encode_nvenc(frame_nr, *nvenc_session, packets, channel_data, frame_timestamp);
     }
+    debug_sessions::record_encode(frame_timestamp, encode_start, std::chrono::steady_clock::now());
 
-    return -1;
+    return result;
   }
 
   /**

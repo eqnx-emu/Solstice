@@ -31,6 +31,7 @@
 
 // local includes
 #include "config.h"
+#include "debug_sessions.h"
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -1491,6 +1492,55 @@ namespace nvhttp {
     }
   }
 
+  std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
+
+  /**
+   * @brief Store the debug-mode samples posted by a client.
+   * @details Only reachable by paired clients. The body holds JSON lines (at most 256 KB) appended to the session
+   * file; lines that are not JSON objects are dropped. An invalid session id or a larger body is answered 400.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   * @param certificate Client certificate of the request's connection.
+   */
+  void solstice_debug(resp_https_t response, req_https_t request, const std::string &certificate) {
+    print_req<SunshineHTTPS>(request);
+
+    pt::ptree tree;
+    auto status = SimpleWeb::StatusCode::success_ok;
+    auto g = util::fail_guard([&tree, &response, &status]() {
+      std::ostringstream data;
+
+      pt::write_xml(data, tree);
+      response->write(status, data.str());
+      response->close_connection_after_response = true;
+    });
+
+    const auto args = request->parse_query_string();
+    const auto session = get_arg(args, "session", "");
+    if (!debug_sessions::valid_session_id(session) || request->content.size() > debug_sessions::max_body_size) {
+      status = SimpleWeb::StatusCode::client_error_bad_request;
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "Invalid session or body larger than 256 KB");
+      return;
+    }
+
+    std::string client;
+    if (!certificate.empty()) {
+      std::lock_guard lock {client_auth_mutex()};
+      client = get_client_status(certificate).second;
+    }
+    if (client.empty()) {
+      client = get_arg(args, "uniqueid", "");
+    }
+
+    const auto result = debug_sessions::receive(session, request->content.string(), client);
+    if (result.dropped > 0) {
+      BOOST_LOG(warning) << "Debug session "sv << session << ": dropped "sv << result.dropped << " lines"sv;
+    }
+    tree.put("root.<xmlattr>.status_code", 200);
+  }
+
   /**
    * @brief Build the reply to a live bitrate change request.
    *
@@ -2204,6 +2254,9 @@ namespace nvhttp {
     https_server.resource["^/solstice/bitrate$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_bitrate(resp, req, https_server.peer_certificate(req));
     };
+    https_server.resource["^/solstice/debug$"]["POST"] = [&https_server](auto resp, auto req) {
+      solstice_debug(resp, req, https_server.peer_certificate(req));
+    };
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
     };
@@ -2240,6 +2293,7 @@ namespace nvhttp {
     };
     std::jthread ssl {accept_and_run, &https_server};
     std::jthread tcp {accept_and_run, &http_server};
+    auto debug_recorder = debug_sessions::start_recorder();
 
     // Wait for any event
     shutdown_event->view();

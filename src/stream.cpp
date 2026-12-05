@@ -28,6 +28,7 @@ extern "C" {
 
 // local includes
 #include "config.h"
+#include "debug_sessions.h"
 #include "display_device.h"
 #include "globals.h"
 #include "input.h"
@@ -1691,6 +1692,7 @@ namespace stream {
       } else {
         frame_header.frame_processing_latency = 0;
       }
+      debug_sessions::record_sent();
 
       auto fecPercentage = config::stream.fec_percentage;
 
