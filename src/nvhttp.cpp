@@ -29,6 +29,7 @@
 
 // local includes
 #include "config.h"
+#include "debug_sessions.h"
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -110,6 +111,33 @@ namespace nvhttp {
           locked->close();
         }
       };
+    }
+
+    /**
+     * @brief Get the client certificate of the connection a request arrived on.
+     *
+     * @param request Request whose connection's certificate is wanted.
+     * @return The certificate as PEM, or empty when the connection is gone.
+     */
+    std::string peer_certificate(const std::shared_ptr<Request> &request) {
+      std::shared_ptr<Connection> connection;
+      {
+        std::lock_guard lock {connections_mutex};
+        if (auto it = connections_by_endpoint.find(request->remote_endpoint()); it != connections_by_endpoint.end()) {
+          connection = it->second.lock();
+        }
+      }
+      if (!connection) {
+        return {};
+      }
+      crypto::x509_t x509 {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(connection->socket->native_handle())
+#else
+        SSL_get_peer_certificate(connection->socket->native_handle())
+#endif
+      };
+      return x509 ? crypto::pem(x509) : std::string {};
     }
 
     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
@@ -1483,6 +1511,55 @@ namespace nvhttp {
     }
   }
 
+  std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
+
+  /**
+   * @brief Store the debug-mode samples posted by a client.
+   * @details Only reachable by paired clients. The body holds JSON lines (at most 256 KB) appended to the session
+   * file; lines that are not JSON objects are dropped. An invalid session id or a larger body is answered 400.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   * @param certificate Client certificate of the request's connection.
+   */
+  void solstice_debug(resp_https_t response, req_https_t request, const std::string &certificate) {
+    print_req<SunshineHTTPS>(request);
+
+    pt::ptree tree;
+    auto status = SimpleWeb::StatusCode::success_ok;
+    auto g = util::fail_guard([&tree, &response, &status]() {
+      std::ostringstream data;
+
+      pt::write_xml(data, tree);
+      response->write(status, data.str());
+      response->close_connection_after_response = true;
+    });
+
+    const auto args = request->parse_query_string();
+    const auto session = get_arg(args, "session", "");
+    if (!debug_sessions::valid_session_id(session) || request->content.size() > debug_sessions::max_body_size) {
+      status = SimpleWeb::StatusCode::client_error_bad_request;
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "Invalid session or body larger than 256 KB");
+      return;
+    }
+
+    std::string client;
+    if (!certificate.empty()) {
+      std::lock_guard lock {client_auth_mutex()};
+      client = get_client_status(certificate).second;
+    }
+    if (client.empty()) {
+      client = get_arg(args, "uniqueid", "");
+    }
+
+    const auto result = debug_sessions::receive(session, request->content.string(), client);
+    if (result.dropped > 0) {
+      BOOST_LOG(warning) << "Debug session "sv << session << ": dropped "sv << result.dropped << " lines"sv;
+    }
+    tree.put("root.<xmlattr>.status_code", 200);
+  }
+
   /**
    * @brief State of one in-flight speed test download.
    * @details All members are guarded by `mutex`. The slot is released exactly once by speedtest_finish_locked(),
@@ -2104,6 +2181,9 @@ namespace nvhttp {
     https_server.resource["^/solstice/steam-import$"]["GET"] = solstice_steam_import;
     https_server.resource["^/solstice/tailscale$"]["GET"] = solstice_tailscale;
     https_server.resource["^/solstice/user-picture$"]["GET"] = solstice_user_picture;
+    https_server.resource["^/solstice/debug$"]["POST"] = [&https_server](auto resp, auto req) {
+      solstice_debug(resp, req, https_server.peer_certificate(req));
+    };
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
     };
@@ -2140,6 +2220,7 @@ namespace nvhttp {
     };
     std::jthread ssl {accept_and_run, &https_server};
     std::jthread tcp {accept_and_run, &http_server};
+    auto debug_recorder = debug_sessions::start_recorder();
 
     // Wait for any event
     shutdown_event->view();
