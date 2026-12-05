@@ -9,6 +9,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 // local includes
 #include "crypto.h"
@@ -131,6 +134,15 @@ namespace rtsp_stream {
    * @param cert Certificate data or object used by the operation.
    */
   void terminate_sessions_by_cert(std::string_view cert);
+
+  /**
+   * @brief Ask the running streams of a client to change their video bitrate.
+   *
+   * @param cert PEM certificate of the client.
+   * @param kbps Requested bitrate in Kbps.
+   * @return Previous and applied bitrate in Kbps of each stream of the client, empty when it has none.
+   */
+  std::vector<std::pair<int, int>> change_bitrate_by_cert(std::string_view cert, int kbps);
 
   /**
    * @brief Runs the RTSP server loop.

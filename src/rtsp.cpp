@@ -16,6 +16,7 @@ extern "C" {
 #include <set>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
@@ -635,6 +636,23 @@ namespace rtsp_stream {
     }
 
     /**
+     * @brief Ask the streams of a client to change their video bitrate.
+     * @param cert The client certificate.
+     * @param kbps Requested bitrate in Kbps.
+     * @return Previous and applied bitrate in Kbps of each stream of the client.
+     */
+    std::vector<std::pair<int, int>> change_bitrate_by_cert(std::string_view cert, int kbps) {
+      std::vector<std::pair<int, int>> changes;
+      auto lg = _session_slots.lock();
+      for (auto &slot : *_session_slots) {
+        if (auto change = stream::session::change_bitrate(*slot, cert, kbps)) {
+          changes.push_back(*change);
+        }
+      }
+      return changes;
+    }
+
+    /**
      * @brief Removes the provided session from the set of sessions.
      * @param session The session to remove.
      */
@@ -718,6 +736,10 @@ namespace rtsp_stream {
   void terminate_sessions_by_cert(std::string_view cert) {
     server.clear_by_cert(cert);
     input::terminate_gamepads(cert);
+  }
+
+  std::vector<std::pair<int, int>> change_bitrate_by_cert(std::string_view cert, int kbps) {
+    return server.change_bitrate_by_cert(cert, kbps);
   }
 
   /**

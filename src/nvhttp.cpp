@@ -8,11 +8,13 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <filesystem>
 #include <format>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -110,6 +112,33 @@ namespace nvhttp {
           locked->close();
         }
       };
+    }
+
+    /**
+     * @brief Get the client certificate of the connection a request arrived on.
+     *
+     * @param request Request whose connection's certificate is wanted.
+     * @return The certificate as PEM, or empty when the connection is gone.
+     */
+    std::string peer_certificate(const std::shared_ptr<Request> &request) {
+      std::shared_ptr<Connection> connection;
+      {
+        std::lock_guard lock {connections_mutex};
+        if (auto it = connections_by_endpoint.find(request->remote_endpoint()); it != connections_by_endpoint.end()) {
+          connection = it->second.lock();
+        }
+      }
+      if (!connection) {
+        return {};
+      }
+      crypto::x509_t x509 {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(connection->socket->native_handle())
+#else
+        SSL_get_peer_certificate(connection->socket->native_handle())
+#endif
+      };
+      return x509 ? crypto::pem(x509) : std::string {};
     }
 
     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
@@ -1462,6 +1491,84 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Build the reply to a live bitrate change request.
+   *
+   * @param kbps_arg Value of the `kbps` query parameter.
+   * @param live_bitrate Whether the encoder can change its bitrate while streaming.
+   * @param change Applies a valid bitrate to the client's streams and returns the applied bitrate, or nothing when the
+   * client has no running stream.
+   * @return Reply with status 200 and the applied `kbps`, 400 for a bad `kbps`, 501 when the encoder can't change its
+   * bitrate while streaming or 409 when the client has no running stream.
+   */
+  pt::ptree bitrate_reply(std::string_view kbps_arg, bool live_bitrate, const std::function<std::optional<int>(int)> &change) {
+    pt::ptree tree;
+
+    int kbps = 0;
+    const auto *end = kbps_arg.data() + kbps_arg.size();
+    if (const auto [ptr, ec] = std::from_chars(kbps_arg.data(), end, kbps); ec != std::errc {} || ptr != end || kbps <= 0) {
+      tree.put("root.<xmlattr>.status_code", 400);
+      tree.put("root.<xmlattr>.status_message", "kbps must be a positive integer");
+      return tree;
+    }
+
+    if (!live_bitrate) {
+      tree.put("root.<xmlattr>.status_code", 501);
+      tree.put("root.<xmlattr>.status_message", "The encoder can't change the bitrate while streaming");
+      return tree;
+    }
+
+    const auto applied = change(kbps);
+    if (!applied) {
+      tree.put("root.<xmlattr>.status_code", 409);
+      tree.put("root.<xmlattr>.status_message", "No stream of this client is running");
+      return tree;
+    }
+
+    tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.<xmlattr>.kbps", *applied);
+    return tree;
+  }
+
+  std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
+
+  /**
+   * @brief Change the video bitrate of the requesting client's running streams.
+   * @details Only reachable by paired clients. The stream is found by the client certificate of the request's own
+   * connection; the `uniqueid` parameter is not used. The bitrate is clamped between 500 Kbps and the bitrate the
+   * stream was launched with, and the encode thread applies it before its next frame. A host without this endpoint
+   * answers 404.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   * @param cert PEM client certificate of the request's connection.
+   */
+  void solstice_bitrate(resp_https_t response, req_https_t request, const std::string &cert) {
+    print_req<SunshineHTTPS>(request);
+
+    const auto args = request->parse_query_string();
+    const auto tree = bitrate_reply(get_arg(args, "kbps", ""), video::live_bitrate_supported(), [&cert](int kbps) -> std::optional<int> {
+      const auto changes = rtsp_stream::change_bitrate_by_cert(cert, kbps);
+      if (changes.empty()) {
+        return std::nullopt;
+      }
+
+      std::string client_name;
+      {
+        std::lock_guard lock {client_auth_mutex()};
+        client_name = get_client_status(cert).second;
+      }
+      for (const auto &[old_kbps, new_kbps] : changes) {
+        BOOST_LOG(info) << "Video bitrate of "sv << client_name << ": "sv << old_kbps << " -> "sv << new_kbps << " Kbps"sv;
+      }
+      return changes.back().second;
+    });
+
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(data.str());
+  }
+
+  /**
    * @brief State of one in-flight speed test download.
    * @details All members are guarded by `mutex`. The slot is released exactly once by speedtest_finish_locked(),
    * whichever of normal completion, write error, deadline timer, exception or server stop happens first.
@@ -2081,6 +2188,9 @@ namespace nvhttp {
     https_server.resource["^/solstice/ping$"]["GET"] = solstice_ping;
     https_server.resource["^/solstice/steam-import$"]["GET"] = solstice_steam_import;
     https_server.resource["^/solstice/user-picture$"]["GET"] = solstice_user_picture;
+    https_server.resource["^/solstice/bitrate$"]["GET"] = [&https_server](auto resp, auto req) {
+      solstice_bitrate(resp, req, https_server.peer_certificate(req));
+    };
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
     };
@@ -2276,6 +2386,12 @@ namespace nvhttp {
 
     void reload_client_state() {
       load_state();
+    }
+
+    std::string bitrate_reply_xml(std::string_view kbps_arg, bool live_bitrate, const std::function<std::optional<int>(int)> &change) {
+      std::ostringstream data;
+      pt::write_xml(data, bitrate_reply(kbps_arg, live_bitrate, change));
+      return data.str();
     }
   }  // namespace test_support
 #endif

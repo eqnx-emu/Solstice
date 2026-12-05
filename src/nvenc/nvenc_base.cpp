@@ -676,6 +676,10 @@ namespace NVENC_NAMESPACE {
                      << frame_size_format % (client_config.bitrate / 8. / client_config.framerate) << " kB";
     log_created_encoder(init_params, enc_config, config, client_config, buffer_format);
 
+    running_enc_config = enc_config;
+    running_init_params = init_params;
+    running_init_params.encodeConfig = &running_enc_config;
+
     encoder_state = {};
     fail_guard.disable();
     return true;
@@ -830,6 +834,38 @@ namespace NVENC_NAMESPACE {
       }
     }
 
+    return true;
+  }
+
+  bool nvenc_base::set_bitrate(int kbps) {
+    auto &rc = running_enc_config.rcParams;
+    if (!encoder || kbps <= 0 || rc.averageBitRate == 0) {
+      return false;
+    }
+
+    const std::uint64_t old_bitrate = rc.averageBitRate;
+    const std::uint64_t new_bitrate = static_cast<std::uint64_t>(kbps) * 1000;
+    const auto scale = [old_bitrate, new_bitrate](std::uint32_t value) {
+      return static_cast<std::uint32_t>(value * new_bitrate / old_bitrate);
+    };
+
+    NV_ENC_CONFIG new_config = running_enc_config;
+    new_config.rcParams.averageBitRate = static_cast<std::uint32_t>(new_bitrate);
+    new_config.rcParams.maxBitRate = scale(rc.maxBitRate);
+    new_config.rcParams.vbvBufferSize = scale(rc.vbvBufferSize);
+    new_config.rcParams.vbvInitialDelay = scale(rc.vbvInitialDelay);
+
+    NV_ENC_RECONFIGURE_PARAMS reconfigure_params = {.version = NV_ENC_RECONFIGURE_PARAMS_VER};
+    reconfigure_params.reInitEncodeParams = running_init_params;
+    reconfigure_params.reInitEncodeParams.encodeConfig = &new_config;
+    reconfigure_params.resetEncoder = 0;
+    reconfigure_params.forceIDR = 0;
+    if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &reconfigure_params))) {
+      BOOST_LOG(error) << "NvEnc: NvEncReconfigureEncoder() failed: " << last_nvenc_error_string;
+      return false;
+    }
+
+    running_enc_config = new_config;
     return true;
   }
 

@@ -5,6 +5,8 @@
 #pragma once
 
 // standard includes
+#include <optional>
+#include <string_view>
 #include <utility>
 
 // lib includes
@@ -40,6 +42,18 @@ namespace stream {
 
     std::optional<int> gcmap;  ///< Optional game-controller mapping override from the launch request.
   };
+
+  constexpr int MIN_LIVE_BITRATE_KBPS = 500;  ///< Lowest video bitrate a client may request during a stream.
+
+  /**
+   * @brief Clamp a bitrate requested during a stream.
+   *
+   * @param requested_kbps Bitrate the client asked for, in Kbps.
+   * @param launch_kbps Bitrate the stream was launched with, which is the ceiling.
+   * @param max_bitrate_kbps Host bitrate limit, or 0 for none.
+   * @return Bitrate to apply, in Kbps.
+   */
+  int clamp_bitrate(int requested_kbps, int launch_kbps, int max_bitrate_kbps);
 
   namespace session {
     /**
@@ -94,5 +108,15 @@ namespace stream {
      * @return PEM certificate associated with the session's client.
      */
     const std::string &client_cert(session_t &session);
+
+    /**
+     * @brief Ask the encode thread of a stream to change its video bitrate, when the stream belongs to a client.
+     *
+     * @param session Stream session to change.
+     * @param cert PEM certificate of the client asking for the change.
+     * @param kbps Requested bitrate in Kbps, clamped with clamp_bitrate().
+     * @return Previous and applied bitrate in Kbps, or nothing when the stream belongs to another client.
+     */
+    std::optional<std::pair<int, int>> change_bitrate(session_t &session, std::string_view cert, int kbps);
   }  // namespace session
 }  // namespace stream

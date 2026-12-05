@@ -455,6 +455,16 @@ namespace video {
      * @param last_frame Last frame.
      */
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+
+    /**
+     * @brief Change the target bitrate of the running encoder.
+     *
+     * @param kbps New target bitrate in Kbps.
+     * @return True when the encoder applied the new bitrate.
+     */
+    virtual bool set_bitrate(int kbps) {
+      return false;
+    }
   };
 
   // encoders
@@ -745,6 +755,13 @@ namespace video {
    * @return 0 when a usable encoder is selected; nonzero when probing fails.
    */
   int probe_encoders();
+
+  /**
+   * @brief Report whether the selected encoder can change its bitrate while streaming.
+   *
+   * @return True for the native NVENC encoder.
+   */
+  bool live_bitrate_supported();
 
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could

@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -461,6 +462,16 @@ namespace nvhttp {
      * @brief Reload paired-client authorization state from the configured state file.
      */
     void reload_client_state();
+
+    /**
+     * @brief Build the XML reply of the live bitrate endpoint.
+     *
+     * @param kbps_arg Value of the `kbps` query parameter.
+     * @param live_bitrate Whether the encoder can change its bitrate while streaming.
+     * @param change Applies a valid bitrate and returns the applied bitrate, or nothing when the client has no stream.
+     * @return Serialized XML reply.
+     */
+    std::string bitrate_reply_xml(std::string_view kbps_arg, bool live_bitrate, const std::function<std::optional<int>(int)> &change);
   }  // namespace test_support
 #endif
 }  // namespace nvhttp

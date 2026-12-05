@@ -4,6 +4,7 @@
  */
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <fstream>
@@ -528,6 +529,8 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
+      safe::mail_raw_t::event_t<int> bitrate_events;  ///< Event carrying the bitrate in Kbps the encoder should switch to.
+      int bitrate;  ///< Bitrate in Kbps last requested for the encoder.
 
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
@@ -2261,6 +2264,11 @@ namespace stream {
     audio::capture(session->mail, session->config.audio, session);
   }
 
+  int clamp_bitrate(int requested_kbps, int launch_kbps, int max_bitrate_kbps) {
+    const int ceiling = max_bitrate_kbps > 0 ? std::min(launch_kbps, max_bitrate_kbps) : launch_kbps;
+    return std::clamp(requested_kbps, std::min(MIN_LIVE_BITRATE_KBPS, ceiling), ceiling);
+  }
+
   namespace session {
     std::atomic_uint running_sessions;  ///< Running sessions.
 
@@ -2276,6 +2284,17 @@ namespace stream {
      */
     const std::string &client_cert(session_t &session) {
       return session.client_cert;
+    }
+
+    std::optional<std::pair<int, int>> change_bitrate(session_t &session, std::string_view cert, int kbps) {
+      if (cert.empty() || session.client_cert != cert) {
+        return std::nullopt;
+      }
+
+      const int old_kbps = session.video.bitrate;
+      session.video.bitrate = clamp_bitrate(kbps, session.config.monitor.bitrate, config::video.max_bitrate);
+      session.video.bitrate_events->raise(session.video.bitrate);
+      return std::make_pair(old_kbps, session.video.bitrate);
     }
 
     /**
@@ -2442,6 +2461,8 @@ namespace stream {
 
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+      session->video.bitrate_events = mail->event<int>(mail::bitrate);
+      session->video.bitrate = config.monitor.bitrate;
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {
