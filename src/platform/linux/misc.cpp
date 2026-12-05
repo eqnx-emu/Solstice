@@ -419,6 +419,14 @@ namespace platf {
   }
 
   /**
+   * @brief Return the IPv4 address the official Tailscale app gave this PC.
+   */
+  std::string get_tailscale_address() {
+    // Not detected here yet: Solstice ships for Windows.
+    return {};
+  }
+
+  /**
    * @brief Return the hardware MAC address associated with a network address.
    */
   std::string get_mac_address(const std::string_view &address) {

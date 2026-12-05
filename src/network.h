@@ -88,6 +88,15 @@ namespace net {
   net_e from_address(const std::string_view &view);
 
   /**
+   * @brief Check whether an address is an IPv4 address in 100.64.0.0/10, where Tailscale numbers its devices.
+   * @details Carriers use the same range for CGNAT, so the range alone does not make an address Tailscale's.
+   *
+   * @param address Address text.
+   * @return `true` for an IPv4 address in 100.64.0.0/10.
+   */
+  bool is_tailscale_range(const std::string_view &address);
+
+  /**
    * @brief Create an ENet host with the requested address family.
    *
    * @param af Address family used for socket creation or binding.

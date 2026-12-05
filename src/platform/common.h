@@ -912,6 +912,15 @@ namespace platf {
   std::string get_mac_address(const std::string_view &address);
 
   /**
+   * @brief Return the IPv4 address the official Tailscale app gave this PC.
+   * @details Only an address in 100.64.0.0/10 on an interface that is up and belongs to Tailscale counts, because
+   * carriers use the same range.
+   *
+   * @return The address, or an empty string when Tailscale is not connected or the platform cannot tell its interface.
+   */
+  std::string get_tailscale_address();
+
+  /**
    * @brief Convert a socket address to a printable IP address.
    *
    * @param ip_addr Socket address to format.

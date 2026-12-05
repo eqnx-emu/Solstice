@@ -8,6 +8,7 @@
 
 // local includes
 #include <src/network.h>
+#include <src/platform/common.h>
 
 TEST(NetworkClassificationTest, DeducedNetworkListsPreserveAddressScopes) {
   EXPECT_EQ(net::from_address("127.0.0.1"), net::PC);
@@ -19,6 +20,29 @@ TEST(NetworkClassificationTest, DeducedNetworkListsPreserveAddressScopes) {
   EXPECT_EQ(net::from_address("fc00::1"), net::LAN);
   EXPECT_EQ(net::from_address("fe80::1"), net::LAN);
   EXPECT_EQ(net::from_address("2001:4860:4860::8888"), net::WAN);
+}
+
+/**
+ * @brief Only IPv4 addresses in 100.64.0.0/10 are in Tailscale's range.
+ */
+TEST(NetworkClassificationTest, TailscaleRangeIsOnly100Dot64Slash10) {
+  EXPECT_TRUE(net::is_tailscale_range("100.64.0.1"));
+  EXPECT_TRUE(net::is_tailscale_range("100.101.102.103"));
+  EXPECT_TRUE(net::is_tailscale_range("100.127.255.254"));
+  EXPECT_FALSE(net::is_tailscale_range("100.63.255.255"));
+  EXPECT_FALSE(net::is_tailscale_range("100.128.0.1"));
+  EXPECT_FALSE(net::is_tailscale_range("192.168.1.2"));
+  EXPECT_FALSE(net::is_tailscale_range("fd7a:115c:a1e0::1"));
+  EXPECT_FALSE(net::is_tailscale_range(""));
+  EXPECT_FALSE(net::is_tailscale_range("not an address"));
+}
+
+/**
+ * @brief The address reported for the Tailscale app is either none or one in its range.
+ */
+TEST(NetworkClassificationTest, TailscaleAddressIsEmptyOrInItsRange) {
+  const auto address = platf::get_tailscale_address();
+  EXPECT_TRUE(address.empty() || net::is_tailscale_range(address)) << address;
 }
 
 /**

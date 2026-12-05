@@ -1427,6 +1427,28 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Tell a paired client the address the official Tailscale app gave this PC.
+   * @details Only reachable by paired clients. `root.address` is there while Tailscale is connected, so a client at
+   * home can keep it for playing away. A host without this endpoint answers 404.
+   *
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   */
+  void solstice_tailscale(resp_https_t response, req_https_t request) {
+    print_req<SunshineHTTPS>(request);
+
+    pt::ptree tree;
+    tree.put("root.<xmlattr>.status_code", 200);
+    if (const auto address = platf::get_tailscale_address(); !address.empty()) {
+      tree.put("root.address", address);
+    }
+
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(data.str(), SimpleWeb::CaseInsensitiveMultimap {{"Cache-Control", "no-store"}});
+  }
+
+  /**
    * @brief Import the host's installed Steam games into its applications.
    * @details Only reachable by paired clients. Reports whether Steam was found and how many games were added and
    * removed; the client fetches /applist afterwards. A host without this endpoint answers 404, so clients can tell
@@ -2080,6 +2102,7 @@ namespace nvhttp {
     https_server.resource["^/cancel$"]["GET"] = cancel;
     https_server.resource["^/solstice/ping$"]["GET"] = solstice_ping;
     https_server.resource["^/solstice/steam-import$"]["GET"] = solstice_steam_import;
+    https_server.resource["^/solstice/tailscale$"]["GET"] = solstice_tailscale;
     https_server.resource["^/solstice/user-picture$"]["GET"] = solstice_user_picture;
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
