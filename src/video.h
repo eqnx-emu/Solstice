@@ -6,6 +6,7 @@
 
 // standard includes
 #include <chrono>
+#include <future>
 #include <string_view>
 
 // local includes
@@ -466,6 +467,23 @@ namespace video {
       return false;
     }
   };
+
+  /**
+   * @brief Bitrate change the client asked the encode thread of its stream to apply.
+   */
+  struct bitrate_request_t {
+    int kbps;  ///< New target bitrate in Kbps.
+    std::shared_ptr<std::promise<bool>> applied;  ///< Receives whether the encoder applied the bitrate.
+  };
+
+  /**
+   * @brief Apply a bitrate request to a running encoder and report the result to the requester.
+   *
+   * @param session Running encoder.
+   * @param config Encoder configuration, whose bitrate follows the applied change.
+   * @param request Requested bitrate and the promise to fulfill.
+   */
+  void apply_bitrate_request(encode_session_t &session, config_t &config, const bitrate_request_t &request);
 
   // encoders
   extern encoder_t software;

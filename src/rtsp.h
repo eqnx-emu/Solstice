@@ -17,6 +17,10 @@
 #include "crypto.h"
 #include "thread_safe.h"
 
+namespace stream {
+  struct bitrate_change_t;
+}  // namespace stream
+
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
 
@@ -140,9 +144,9 @@ namespace rtsp_stream {
    *
    * @param cert PEM certificate of the client.
    * @param kbps Requested bitrate in Kbps.
-   * @return Previous and applied bitrate in Kbps of each stream of the client, empty when it has none.
+   * @return Outcome of the change of each stream of the client, empty when it has none.
    */
-  std::vector<std::pair<int, int>> change_bitrate_by_cert(std::string_view cert, int kbps);
+  std::vector<stream::bitrate_change_t> change_bitrate_by_cert(std::string_view cert, int kbps);
 
   /**
    * @brief Runs the RTSP server loop.

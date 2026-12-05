@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <chrono>
 #include <optional>
 #include <string_view>
 #include <utility>
@@ -54,6 +55,17 @@ namespace stream {
    * @return Bitrate to apply, in Kbps.
    */
   int clamp_bitrate(int requested_kbps, int launch_kbps, int max_bitrate_kbps);
+
+  /**
+   * @brief Outcome of a live bitrate change of one stream.
+   */
+  struct bitrate_change_t {
+    int old_kbps;  ///< Bitrate before the request, in Kbps.
+    int new_kbps;  ///< Bitrate the request asked the encoder for after clamping, in Kbps.
+    bool applied;  ///< Whether the encoder confirmed the change; when false the bitrate stays `old_kbps`.
+  };
+
+  constexpr std::chrono::milliseconds BITRATE_CONFIRM_TIMEOUT {500};  ///< How long a request waits for the encode thread.
 
   namespace session {
     /**
@@ -114,9 +126,12 @@ namespace stream {
      *
      * @param session Stream session to change.
      * @param cert PEM certificate of the client asking for the change.
+     * @details Waits for the encode thread to confirm. Without a confirmation in time the request is withdrawn and the
+     * bitrate stays as it was. Requests to the same stream are serialized.
      * @param kbps Requested bitrate in Kbps, clamped with clamp_bitrate().
-     * @return Previous and applied bitrate in Kbps, or nothing when the stream belongs to another client.
+     * @param timeout How long to wait for the encode thread.
+     * @return Outcome of the change, or nothing when the stream belongs to another client.
      */
-    std::optional<std::pair<int, int>> change_bitrate(session_t &session, std::string_view cert, int kbps);
+    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::milliseconds timeout = BITRATE_CONFIRM_TIMEOUT);
   }  // namespace session
 }  // namespace stream

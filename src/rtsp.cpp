@@ -639,13 +639,19 @@ namespace rtsp_stream {
      * @brief Ask the streams of a client to change their video bitrate.
      * @param cert The client certificate.
      * @param kbps Requested bitrate in Kbps.
-     * @return Previous and applied bitrate in Kbps of each stream of the client.
+     * @return Outcome of the change of each stream of the client.
      */
-    std::vector<std::pair<int, int>> change_bitrate_by_cert(std::string_view cert, int kbps) {
-      std::vector<std::pair<int, int>> changes;
-      auto lg = _session_slots.lock();
-      for (auto &slot : *_session_slots) {
-        if (auto change = stream::session::change_bitrate(*slot, cert, kbps)) {
+    std::vector<stream::bitrate_change_t> change_bitrate_by_cert(std::string_view cert, int kbps) {
+      std::vector<std::shared_ptr<stream::session_t>> sessions;
+      {
+        auto lg = _session_slots.lock();
+        sessions.assign(_session_slots->begin(), _session_slots->end());
+      }
+
+      // Waiting for the encode threads happens outside the slot lock so RTSP and session cleanup are not held up.
+      std::vector<stream::bitrate_change_t> changes;
+      for (const auto &session : sessions) {
+        if (auto change = stream::session::change_bitrate(*session, cert, kbps)) {
           changes.push_back(*change);
         }
       }
@@ -738,7 +744,7 @@ namespace rtsp_stream {
     input::terminate_gamepads(cert);
   }
 
-  std::vector<std::pair<int, int>> change_bitrate_by_cert(std::string_view cert, int kbps) {
+  std::vector<stream::bitrate_change_t> change_bitrate_by_cert(std::string_view cert, int kbps) {
     return server.change_bitrate_by_cert(cert, kbps);
   }
 

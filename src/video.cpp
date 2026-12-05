@@ -2473,7 +2473,7 @@ namespace video {
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
-    auto bitrate_events = mail->event<int>(mail::bitrate);
+    auto bitrate_events = mail->event<bitrate_request_t>(mail::bitrate);
 
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
@@ -2495,14 +2495,8 @@ namespace video {
         }
       }
 
-      if (bitrate_events->peek()) {
-        if (auto kbps = bitrate_events->pop(0ms); kbps && *kbps != config.bitrate) {
-          if (session->set_bitrate(*kbps)) {
-            config.bitrate = *kbps;
-          } else {
-            BOOST_LOG(warning) << "Encoder could not change the bitrate to "sv << *kbps << " Kbps"sv;
-          }
-        }
+      if (auto request = bitrate_events->try_pop()) {
+        apply_bitrate_request(*session, config, *request);
       }
 
       if (idr_events->peek()) {
@@ -2553,6 +2547,18 @@ namespace video {
       // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear
       // This is useful for KVM switch scenarios where mouse may disappear during streaming
       platf::enable_mouse_keys();
+    }
+  }
+
+  void apply_bitrate_request(encode_session_t &session, config_t &config, const bitrate_request_t &request) {
+    const bool applied = request.kbps == config.bitrate || session.set_bitrate(request.kbps);
+    if (applied) {
+      config.bitrate = request.kbps;
+    } else {
+      BOOST_LOG(warning) << "Encoder could not change the bitrate to "sv << request.kbps << " Kbps"sv;
+    }
+    if (request.applied) {
+      request.applied->set_value(applied);
     }
   }
 

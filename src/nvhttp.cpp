@@ -43,6 +43,7 @@
 #include "rtsp.h"
 #include "speedtest.h"
 #include "steam_library.h"
+#include "stream.h"
 #include "string_hash.h"
 #include "system_tray.h"
 #include "utility.h"
@@ -1495,12 +1496,12 @@ namespace nvhttp {
    *
    * @param kbps_arg Value of the `kbps` query parameter.
    * @param live_bitrate Whether the encoder can change its bitrate while streaming.
-   * @param change Applies a valid bitrate to the client's streams and returns the applied bitrate, or nothing when the
+   * @param change Applies a valid bitrate to the client's streams and returns the outcome for each, empty when the
    * client has no running stream.
    * @return Reply with status 200 and the applied `kbps`, 400 for a bad `kbps`, 501 when the encoder can't change its
-   * bitrate while streaming or 409 when the client has no running stream.
+   * bitrate while streaming, 409 when the client has no running stream or 503 when an encoder did not confirm.
    */
-  pt::ptree bitrate_reply(std::string_view kbps_arg, bool live_bitrate, const std::function<std::optional<int>(int)> &change) {
+  pt::ptree bitrate_reply(std::string_view kbps_arg, bool live_bitrate, const std::function<std::vector<stream::bitrate_change_t>(int)> &change) {
     pt::ptree tree;
 
     int kbps = 0;
@@ -1517,15 +1518,21 @@ namespace nvhttp {
       return tree;
     }
 
-    const auto applied = change(kbps);
-    if (!applied) {
+    const auto changes = change(kbps);
+    if (changes.empty()) {
       tree.put("root.<xmlattr>.status_code", 409);
       tree.put("root.<xmlattr>.status_message", "No stream of this client is running");
       return tree;
     }
 
+    if (!std::ranges::all_of(changes, &stream::bitrate_change_t::applied)) {
+      tree.put("root.<xmlattr>.status_code", 503);
+      tree.put("root.<xmlattr>.status_message", "The encoder did not apply the bitrate");
+      return tree;
+    }
+
     tree.put("root.<xmlattr>.status_code", 200);
-    tree.put("root.<xmlattr>.kbps", *applied);
+    tree.put("root.<xmlattr>.kbps", changes.back().new_kbps);
     return tree;
   }
 
@@ -1546,10 +1553,10 @@ namespace nvhttp {
     print_req<SunshineHTTPS>(request);
 
     const auto args = request->parse_query_string();
-    const auto tree = bitrate_reply(get_arg(args, "kbps", ""), video::live_bitrate_supported(), [&cert](int kbps) -> std::optional<int> {
+    const auto tree = bitrate_reply(get_arg(args, "kbps", ""), video::live_bitrate_supported(), [&cert](int kbps) {
       const auto changes = rtsp_stream::change_bitrate_by_cert(cert, kbps);
       if (changes.empty()) {
-        return std::nullopt;
+        return changes;
       }
 
       std::string client_name;
@@ -1557,10 +1564,14 @@ namespace nvhttp {
         std::lock_guard lock {client_auth_mutex()};
         client_name = get_client_status(cert).second;
       }
-      for (const auto &[old_kbps, new_kbps] : changes) {
-        BOOST_LOG(info) << "Video bitrate of "sv << client_name << ": "sv << old_kbps << " -> "sv << new_kbps << " Kbps"sv;
+      for (const auto &change : changes) {
+        if (change.applied) {
+          BOOST_LOG(info) << "Video bitrate of "sv << client_name << ": "sv << change.old_kbps << " -> "sv << change.new_kbps << " Kbps"sv;
+        } else {
+          BOOST_LOG(warning) << "Video bitrate of "sv << client_name << " stays "sv << change.old_kbps << " Kbps, the encoder did not apply "sv << change.new_kbps << " Kbps"sv;
+        }
       }
-      return changes.back().second;
+      return changes;
     });
 
     std::ostringstream data;
@@ -2388,7 +2399,7 @@ namespace nvhttp {
       load_state();
     }
 
-    std::string bitrate_reply_xml(std::string_view kbps_arg, bool live_bitrate, const std::function<std::optional<int>(int)> &change) {
+    std::string bitrate_reply_xml(std::string_view kbps_arg, bool live_bitrate, const std::function<std::vector<stream::bitrate_change_t>(int)> &change) {
       std::ostringstream data;
       pt::write_xml(data, bitrate_reply(kbps_arg, live_bitrate, change));
       return data.str();
