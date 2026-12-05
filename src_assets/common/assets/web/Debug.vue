@@ -29,6 +29,7 @@
                 <th scope="row">
                   <RouterLink :to="{ query: { session: session.id } }">{{ date(session.start) }}</RouterLink>
                   <span class="d-block sx-mono sx-hint">{{ session.id }}</span>
+                  <span v-if="session.unclosed" class="d-block sx-tag sx-bad" :title="$t('debug.unclosed_desc')">{{ $t('debug.unclosed') }}</span>
                 </th>
                 <td>{{ session.client || '-' }}</td>
                 <td>{{ duration(session.start, session.end) }}</td>
@@ -54,6 +55,7 @@
           </div>
         </div>
         <div class="sx-panel-body">
+          <p v-if="session.summary.unclosed" class="sx-bad" role="status"><b>{{ $t('debug.unclosed') }}</b>: {{ $t('debug.unclosed_desc') }}</p>
           <dl class="debug-facts">
             <template v-for="fact in facts" :key="fact[0]">
               <dt>{{ fact[0] }}</dt><dd>{{ fact[1] }}</dd>
@@ -71,6 +73,7 @@
               <button type="button" class="debug-jump" @click="cursor = moment.t">
                 {{ $t('debug.worst_' + moment.field) }}: <b>{{ moment.value }}</b> {{ $t('debug.at') }} {{ elapsed(moment.t) }}
               </button>
+              <span v-if="moment.field !== 'gap_ms' && Number.isFinite(moment.gap_ms)" class="ms-2">{{ $t('debug.gap', { ms: moment.gap_ms }) }}</span>
               <span v-if="!moment.changes.length" class="sx-hint ms-2">{{ $t('debug.no_changes') }}</span>
               <ul>
                 <li v-for="(change, index) in moment.changes" :key="index" class="sx-mono">{{ describe(change) }}</li>
@@ -98,7 +101,7 @@
           <ul class="debug-events">
             <li v-for="(event, index) in events" :key="index">
               <button type="button" class="debug-jump sx-mono" @click="cursor = event.t">{{ elapsed(event.t) }}</button>
-              <b :class="{ 'debug-mark-text': event.ev === 'mark' }">{{ event.ev || '?' }}</b> {{ event.msg || '' }}
+              <b :class="{ 'debug-mark-text': event.ev === 'mark' }">{{ eventName(event.ev) }}</b> {{ event.msg || '' }}
             </li>
           </ul>
         </div>
@@ -115,11 +118,18 @@ import { apiFetch } from './fetch_utils'
 const COLORS = ['#7cd68a', '#ffc22b', '#ff7aa8', '#38bdd6', '#b9a5f3', '#ff9d42']
 
 /**
+ * Events of the Equinox debug format with a readable name; others are shown as sent.
+ */
+const EVENTS = ['stream_start', 'stream_end', 'error', 'reconnect', 'poor_on', 'poor_off', 'docked', 'handheld', 'sleep', 'wake',
+  'resolution', 'capacity_test', 'mark', 'bitrate', 'runner_start', 'runner_end', 'menu_open', 'menu_close', 'save_state',
+  'load_state', 'resume', 'reset', 'speed']
+
+/**
  * Charts of a session: id, then the series as [line kind, field].
  */
 const CHARTS = [
   ['fps', [['s', 'rx_fps'], ['s', 'dec_fps'], ['s', 'shown_fps'], ['h', 'cap_fps'], ['h', 'sent_fps']]],
-  ['latency', [['s', 'total_ms'], ['s', 'host_ms'], ['s', 'recv_ms'], ['s', 'dec_ms'], ['s', 'queue_ms'], ['s', 'render_ms']]],
+  ['latency', [['s', 'total_ms'], ['s', 'gap_ms'], ['s', 'host_ms'], ['s', 'recv_ms'], ['s', 'dec_ms'], ['s', 'queue_ms'], ['s', 'render_ms']]],
   ['bitrate', [['s', 'kbps_ask'], ['s', 'kbps_real']]],
   ['network', [['s', 'loss_pct'], ['s', 'net_lost'], ['s', 'rtt_ms'], ['s', 'rtt_var_ms']]],
   ['console', [['s', 'cpu'], ['s', 'temp_c'], ['s', 'bat_pct']]],
@@ -162,7 +172,7 @@ export default {
     markers() {
       return this.events.map(event => ({
         t: event.t,
-        label: `${this.elapsed(event.t)} ${event.ev || '?'} ${event.msg || ''}`,
+        label: `${this.elapsed(event.t)} ${this.eventName(event.ev)} ${event.msg || ''}`,
         mark: event.ev === 'mark',
       }))
     },
@@ -170,7 +180,7 @@ export default {
       return CHARTS.map(([id, fields]) => ({
         id,
         series: fields.map(([kind, field], index) => ({
-          label: field,
+          label: this.i18n.t('debug.field_' + field),
           color: COLORS[index % COLORS.length],
           points: this.timed.filter(line => line.k === kind).map(line => [line.t, this.number(line[field])]).filter(point => point[1] !== null),
         })).filter(line => line.points.length),
@@ -179,7 +189,17 @@ export default {
     facts() {
       const info = this.timed.find(line => line.k === 'info') || {}
       const host = this.timed.find(line => line.k === 'h' && line.solstice) || {}
-      const video = info.video ? Object.entries(info.video).map(([key, value]) => `${key} ${value}`).join(', ') : null
+      const v = info.video
+      const video = v ? [
+        v.w && v.h ? `${v.w}×${v.h}` : null,
+        v.fps ? `${v.fps} FPS` : null,
+        v.codec,
+        v.kbps ? `${v.kbps} kbps` : null,
+        v.hdr ? 'HDR' : null,
+        ['hw', 'sw'].includes(v.decoder) ? this.i18n.t('debug.decoder_' + v.decoder) : null,
+        Number.isFinite(v.queue) ? this.i18n.t('debug.queue', { frames: v.queue }) : null,
+        typeof v.handheld === 'boolean' ? this.i18n.t(v.handheld ? 'debug.ev_handheld' : 'debug.ev_docked') : null,
+      ].filter(Boolean).join(', ') : null
       const summary = this.session.summary
       return [
         [this.i18n.t('debug.client'), host.client || info.client],
@@ -267,11 +287,17 @@ export default {
     size(bytes) {
       return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`
     },
+    eventName(ev) {
+      return EVENTS.includes(ev) ? this.i18n.t('debug.ev_' + ev) : ev || '?'
+    },
+    value(value) {
+      return typeof value === 'boolean' ? this.i18n.t(value ? 'debug.yes' : 'debug.no') : value
+    },
     describe(change) {
       if (change.event !== undefined) {
-        return `${this.i18n.t('debug.event')} ${change.event}${change.msg ? ': ' + change.msg : ''}, ${this.elapsed(change.t)}`
+        return `${this.i18n.t('debug.event')} ${this.eventName(change.event)}${change.msg ? ': ' + change.msg : ''}, ${this.elapsed(change.t)}`
       }
-      return `${change.field}: ${change.from} → ${change.to}`
+      return `${this.i18n.t('debug.field_' + change.field)}: ${this.value(change.from)} → ${this.value(change.to)}`
     },
   },
 }
