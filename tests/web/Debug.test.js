@@ -9,6 +9,7 @@ import Debug from '../../src_assets/common/assets/web/Debug.vue'
 import en from '../../src_assets/common/assets/web/public/assets/locale/en.json'
 import ptBR from '../../src_assets/common/assets/web/public/assets/locale/pt_BR.json'
 import source from '../../src_assets/common/assets/web/Debug.vue?raw'
+import cpp from '../../src/debug_sessions.cpp?raw'
 
 const session = {
   lines: [
@@ -71,7 +72,7 @@ describe('debug page', () => {
     expect(wrapper.text()).toContain('20261205-110000-a1b2')
     expect(wrapper.text()).toContain('Switch')
     expect(wrapper.text()).toContain('1:01')
-    expect(wrapper.text()).toContain('2 KB')
+    expect(wrapper.text()).toContain('debug.size_kb {"size":2}')
     expect(wrapper.findAll('.sx-tag').map(tag => tag.text())).toEqual(['debug.unclosed'])
   })
 
@@ -84,7 +85,7 @@ describe('debug page', () => {
     expect(wrapper.findAll('.debug-events b').map(b => b.text())).toEqual(['debug.ev_mark', 'debug.ev_save_state', 'new_event'])
     expect(wrapper.find('.sx-bad').text()).toContain('debug.unclosed')
     expect(wrapper.findAll('.debug-worst > li').map(li => li.text().includes('debug.gap {"ms":120}'))).toEqual([true, false])
-    expect(wrapper.text()).toContain('1280×720, 60 FPS, debug.decoder_hw, debug.queue {"frames":3}, debug.ev_handheld')
+    expect(wrapper.text()).toContain('debug.video_size {"w":1280,"h":720}, debug.video_fps {"fps":60}, debug.decoder_hw, debug.queue {"frames":3}, debug.ev_handheld')
     expect(wrapper.text()).toContain('debug.field_shown_fps')
     expect(wrapper.text()).toContain('2026.1204.0')
     expect(wrapper.find('a[download]').attributes('href')).toBe('./api/debug/sessions/20261205-110000-a1b2/download')
@@ -103,15 +104,29 @@ describe('debug page', () => {
   })
 
   it('has every key it uses in English and Brazilian Portuguese', () => {
-    const used = [...source.matchAll(/'debug\.([a-z_]*[a-z])'/g)].map(match => match[1])
-    const fields = [...source.matchAll(/\['[shr]', '([a-z_]+)'\]/g)].map(match => `field_${match[1]}`)
-    const events = source.match(/const EVENTS = \[([^\]]+)\]/)[1].match(/[a-z_]+/g).map(ev => `ev_${ev}`)
-    const changes = ['docked', 'charging', 'net', 'wifi_bars', 'ts_path', 'w', 'h', 'fps', 'codec', 'kbps_ask', 'cpu_mhz', 'gpu_mhz', 'emc_mhz', 'dec_mhz', 'rtt_ms', 'temp_c', 'cap_ms', 'enc_ms', 'cap_fps', 'gpu_pct', 'enc_pct'].map(field => `field_${field}`)
-    const worst = ['total_ms', 'shown_fps', 'gap_ms', 'loss_pct'].map(field => `worst_${field}`)
-    expect(used.length).toBeGreaterThan(10)
-    expect(events).toHaveLength(23)
-    for (const key of [...used, ...fields, ...events, ...changes, ...worst, 'decoder_hw', 'decoder_sw']) {
-      expect(en.debug).toHaveProperty(key)
+    const strings = text => [...text.matchAll(/'([a-z_]+)'|"([a-z_]+)"/g)].map(match => match[1] || match[2])
+    const suffixes = {
+      chart_: [...source.matchAll(/^\s*\['([a-z]+)', \[\[/gm)].map(match => match[1]),
+      decoder_: strings(source.match(/\[([^\]]*)\]\.includes\(v\.decoder\)/)[1]),
+      ev_: strings(source.match(/const EVENTS = \[([^\]]+)\]/)[1]),
+      field_: [
+        ...[...source.matchAll(/\['[shr]', '([a-z_]+)'\]/g)].map(match => match[1]),
+        ...[...cpp.matchAll(/add_changes\([^{]*\{([^}]*)\}/g)].flatMap(match => strings(match[1])),
+      ],
+      worst_: [...cpp.matchAll(/pick_worst\(worst, "([a-z_]+)"/g)].map(match => match[1]),
+    }
+    const used = [...new Set([...source.matchAll(/debug\.([a-z_]+)/g)].map(match => match[1]))]
+    const keys = used.flatMap(key => {
+      if (!key.endsWith('_')) {
+        return [key]
+      }
+      expect(suffixes[key], `suffixes of debug.${key}`).toBeDefined()
+      expect(suffixes[key].length).toBeGreaterThan(1)
+      return suffixes[key].map(suffix => key + suffix)
+    })
+    expect(keys.length).toBeGreaterThan(100)
+    for (const key of keys) {
+      expect(en.debug, key).toHaveProperty(key)
     }
     expect(Object.keys(ptBR.debug).sort()).toEqual(Object.keys(en.debug).sort())
     expect(ptBR.navbar.debug).toBeTruthy()

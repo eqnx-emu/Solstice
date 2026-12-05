@@ -191,11 +191,11 @@ export default {
       const host = this.timed.find(line => line.k === 'h' && line.solstice) || {}
       const v = info.video
       const video = v ? [
-        v.w && v.h ? `${v.w}×${v.h}` : null,
-        v.fps ? `${v.fps} FPS` : null,
+        v.w && v.h ? this.i18n.t('debug.video_size', { w: v.w, h: v.h }) : null,
+        v.fps ? this.i18n.t('debug.video_fps', { fps: v.fps }) : null,
         v.codec,
-        v.kbps ? `${v.kbps} kbps` : null,
-        v.hdr ? 'HDR' : null,
+        v.kbps ? this.i18n.t('debug.video_kbps', { kbps: v.kbps }) : null,
+        v.hdr ? this.i18n.t('debug.video_hdr') : null,
         ['hw', 'sw'].includes(v.decoder) ? this.i18n.t('debug.decoder_' + v.decoder) : null,
         Number.isFinite(v.queue) ? this.i18n.t('debug.queue', { frames: v.queue }) : null,
         typeof v.handheld === 'boolean' ? this.i18n.t(v.handheld ? 'debug.ev_handheld' : 'debug.ev_docked') : null,
@@ -285,7 +285,7 @@ export default {
       return `+${this.duration(this.start, t)} (${new Date(t).toLocaleTimeString()})`
     },
     size(bytes) {
-      return bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`
+      return bytes >= 1048576 ? this.i18n.t('debug.size_mb', { size: (bytes / 1048576).toFixed(1) }) : this.i18n.t('debug.size_kb', { size: Math.ceil(bytes / 1024) })
     },
     eventName(ev) {
       return EVENTS.includes(ev) ? this.i18n.t('debug.ev_' + ev) : ev || '?'
