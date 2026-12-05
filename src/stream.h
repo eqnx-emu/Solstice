@@ -5,6 +5,9 @@
 #pragma once
 
 // standard includes
+#include <chrono>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 // lib includes
@@ -40,6 +43,29 @@ namespace stream {
 
     std::optional<int> gcmap;  ///< Optional game-controller mapping override from the launch request.
   };
+
+  constexpr int MIN_LIVE_BITRATE_KBPS = 500;  ///< Lowest video bitrate a client may request during a stream.
+
+  /**
+   * @brief Clamp a bitrate requested during a stream.
+   *
+   * @param requested_kbps Bitrate the client asked for, in Kbps.
+   * @param launch_kbps Bitrate the stream was launched with, which is the ceiling.
+   * @param max_bitrate_kbps Host bitrate limit, or 0 for none.
+   * @return Bitrate to apply, in Kbps.
+   */
+  int clamp_bitrate(int requested_kbps, int launch_kbps, int max_bitrate_kbps);
+
+  /**
+   * @brief Outcome of a live bitrate change of one stream.
+   */
+  struct bitrate_change_t {
+    int old_kbps;  ///< Bitrate before the request, in Kbps.
+    int new_kbps;  ///< Bitrate the request asked the encoder for after clamping, in Kbps.
+    bool applied;  ///< Whether the encoder confirmed the change before the deadline.
+  };
+
+  constexpr std::chrono::milliseconds BITRATE_CONFIRM_TIMEOUT {500};  ///< How long one bitrate request, over all of a client's streams, waits for the encode threads.
 
   namespace session {
     /**
@@ -94,5 +120,19 @@ namespace stream {
      * @return PEM certificate associated with the session's client.
      */
     const std::string &client_cert(session_t &session);
+
+    /**
+     * @brief Ask the encode thread of a stream to change its video bitrate, when the stream belongs to a client.
+     *
+     * @details Waits until the deadline for the encode thread to confirm. A request the encode thread has not taken by
+     * then is withdrawn and the bitrate stays as it was; one it already took is applied and stored by the encode thread.
+     * Requests to the same stream are serialized.
+     * @param session Stream session to change.
+     * @param cert PEM certificate of the client asking for the change.
+     * @param kbps Requested bitrate in Kbps, clamped with clamp_bitrate().
+     * @param deadline When to stop waiting for the encode thread.
+     * @return Outcome of the change, or nothing when the stream belongs to another client.
+     */
+    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::steady_clock::time_point deadline);
   }  // namespace session
 }  // namespace stream

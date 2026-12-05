@@ -599,6 +599,16 @@ namespace video {
     }
 
     /**
+     * @brief Change the target bitrate of the running NVENC encoder.
+     *
+     * @param kbps New target bitrate in Kbps.
+     * @return True when NVENC applied the new bitrate.
+     */
+    bool set_bitrate(int kbps) override {
+      return device && device->nvenc && device->nvenc->set_bitrate(kbps);
+    }
+
+    /**
      * @brief Submit the next frame to NVENC and return the encoded payload.
      *
      * @param frame_index Monotonic frame index assigned by the video pipeline.
@@ -2418,7 +2428,7 @@ namespace video {
    * @param frame_nr Frame counter updated as frames are encoded.
    * @param mail Session mail bus.
    * @param images Captured image event source.
-   * @param config Video configuration.
+   * @param config Video configuration. Its bitrate follows live bitrate changes, so a reinitialized encoder keeps them.
    * @param disp Display being encoded.
    * @param encode_device Platform encode device.
    * @param reinit_event Signal raised while the encoder/display is reinitializing.
@@ -2429,7 +2439,7 @@ namespace video {
     int &frame_nr,  // Store progress of the frame number
     safe::mail_t mail,
     img_event_t images,
-    config_t config,
+    config_t &config,
     std::shared_ptr<platf::display_t> disp,
     std::unique_ptr<platf::encode_device_t> encode_device,
     safe::signal_t &reinit_event,
@@ -2467,6 +2477,7 @@ namespace video {
     auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+    auto bitrate_events = mail->event<std::shared_ptr<bitrate_request_t>>(mail::bitrate);
 
     {
       // Load a dummy image into the AVFrame to ensure we have something to encode
@@ -2486,6 +2497,10 @@ namespace video {
         if (auto frames = invalidate_ref_frames_events->pop(0ms)) {
           session->invalidate_ref_frames(frames->first, frames->second);
         }
+      }
+
+      if (auto request = bitrate_events->try_pop()) {
+        apply_bitrate_request(*session, config, *request);
       }
 
       if (idr_events->peek()) {
@@ -2537,6 +2552,23 @@ namespace video {
       // This is useful for KVM switch scenarios where mouse may disappear during streaming
       platf::enable_mouse_keys();
     }
+  }
+
+  void apply_bitrate_request(encode_session_t &session, config_t &config, bitrate_request_t &request) {
+    if (auto expected = bitrate_request_t::state_e::pending; !request.state.compare_exchange_strong(expected, bitrate_request_t::state_e::taken)) {
+      return;
+    }
+
+    const bool applied = request.kbps == config.bitrate || session.set_bitrate(request.kbps);
+    if (applied) {
+      config.bitrate = request.kbps;
+      if (request.current) {
+        *request.current = request.kbps;
+      }
+    } else {
+      BOOST_LOG(warning) << "Encoder could not change the bitrate to "sv << request.kbps << " Kbps"sv;
+    }
+    request.applied.set_value(applied);
   }
 
   /**
@@ -3550,6 +3582,10 @@ namespace video {
     }
 
     return 0;
+  }
+
+  bool live_bitrate_supported() {
+    return chosen_encoder && dynamic_cast<const encoder_platform_formats_nvenc *>(chosen_encoder->platform_formats.get());
   }
 
   /**

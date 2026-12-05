@@ -9,10 +9,17 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string_view>
+#include <utility>
+#include <vector>
 
 // local includes
 #include "crypto.h"
 #include "thread_safe.h"
+
+namespace stream {
+  struct bitrate_change_t;
+}  // namespace stream
 
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
@@ -131,6 +138,15 @@ namespace rtsp_stream {
    * @param cert Certificate data or object used by the operation.
    */
   void terminate_sessions_by_cert(std::string_view cert);
+
+  /**
+   * @brief Ask the running streams of a client to change their video bitrate.
+   *
+   * @param cert PEM certificate of the client.
+   * @param kbps Requested bitrate in Kbps.
+   * @return Outcome of the change of each stream of the client, empty when it has none.
+   */
+  std::vector<stream::bitrate_change_t> change_bitrate_by_cert(std::string_view cert, int kbps);
 
   /**
    * @brief Runs the RTSP server loop.
