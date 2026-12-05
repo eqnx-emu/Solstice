@@ -128,7 +128,8 @@ namespace debug_sessions {
    *
    * @param dir Debug folder.
    * @return One object per session: `id`, `client`, `start`, `end` (Unix ms or null), `size` (bytes) and `unclosed`
-   * (as in summarize()). Each file is read again only when its size or modification time changed.
+   * (as in summarize()). Lines without a positive `t` are not used for times; without any, `start` comes from the
+   * `YYYYMMDD-HHMMSS` in the session id (local time), else the file's first host line, else its modification time. Each file is read again only when its size or modification time changed.
    */
   nlohmann::json list(const std::filesystem::path &dir);
 

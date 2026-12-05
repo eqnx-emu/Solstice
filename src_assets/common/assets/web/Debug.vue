@@ -158,7 +158,7 @@ export default {
       return this.$route.query.session || ''
     },
     timed() {
-      return (this.session?.lines || []).filter(line => Number.isFinite(line.t)).sort((a, b) => a.t - b.t)
+      return (this.session?.lines || []).filter(line => Number.isFinite(line.t) && line.t > 0).sort((a, b) => a.t - b.t)
     },
     start() {
       return this.timed.length ? this.timed[0].t : 0
@@ -272,7 +272,7 @@ export default {
       return Number.isFinite(value) ? value : null
     },
     date(t) {
-      return Number.isFinite(t) ? new Date(t).toLocaleString() : '-'
+      return Number.isFinite(t) && t > 0 ? new Date(t).toLocaleString() : '-'
     },
     duration(start, end) {
       if (!Number.isFinite(start) || !Number.isFinite(end)) {

@@ -9,10 +9,13 @@
 #include <cctype>
 #include <cmath>
 #include <condition_variable>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 
 // local includes
 #include "config.h"
@@ -459,16 +462,39 @@ namespace debug_sessions {
       return lines;
     }
 
+    bool timed(const json &line) {
+      return line.contains("t") && line["t"].is_number_integer() && line["t"].get<std::int64_t>() > 0;
+    }
+
+    /**
+     * @brief Unix time in milliseconds of a session id that starts with `YYYYMMDD-HHMMSS` (after `runner-` for a
+     * runner), read as the PC's local time; the console's clock is set to the same zone.
+     */
+    std::optional<std::int64_t> time_of_id(const std::string &id) {
+      std::tm tm {};
+      char dash = 0;
+      std::istringstream in(id.starts_with("runner-") ? id.substr(7) : id);
+      in >> std::get_time(&tm, "%Y%m%d") >> dash >> std::get_time(&tm, "%H%M%S");
+      if (!in || dash != '-') {
+        return std::nullopt;
+      }
+      tm.tm_isdst = -1;
+      const auto time = std::mktime(&tm);
+      return time > 0 ? std::optional {static_cast<std::int64_t>(time) * 1000} : std::nullopt;
+    }
+
     /**
      * @brief Session entry of list() without `unclosed`, from the first and last 16 KB of its file.
+     * @details The start is the first client line with a time, else the time in the session id, else the host's first
+     * line, else the file's modification time; never 0.
      */
-    json read_session(const fs::path &file, const std::string &id, std::uintmax_t size) {
+    json read_session(const fs::path &file, const std::string &id, std::uintmax_t size, fs::file_time_type modified) {
       json session {{"id", id}, {"size", size}, {"client", nullptr}, {"start", nullptr}, {"end", nullptr}};
       // The client's first line tells when it started; the host's first line
       // only when the file was created, which is later for lines sent late.
       json created;
       for (const auto &line : read_part(file, 0, 16 * 1024)) {
-        if (!line.contains("t")) {
+        if (!timed(line)) {
           continue;
         }
         if (line.value("k", "") == "h") {
@@ -484,23 +510,31 @@ namespace debug_sessions {
       }
       const auto tail = std::min<std::uintmax_t>(size, 16 * 1024);
       for (const auto &line : read_part(file, size - tail, static_cast<std::size_t>(tail))) {
-        if (line.contains("t")) {
+        if (timed(line)) {
           session["end"] = line["t"];
         }
       }
       if (session["start"].is_null()) {
-        session["start"] = created;
+        if (const auto named = time_of_id(id)) {
+          session["start"] = *named;
+        } else if (!created.is_null()) {
+          session["start"] = created;
+        } else if (const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::clock_cast<std::chrono::system_clock>(modified).time_since_epoch()).count(); ms > 0) {
+          session["start"] = ms;
+        }
       }
       return session;
     }
 
     /**
-     * @brief The stream_start and stream_end events of a whole file, by time.
+     * @brief Add the stream_start and stream_end events of the complete lines of a file from `offset` on to `events`,
+     * kept by time, and move `offset` past the last complete line.
      */
-    std::vector<json> stream_events_of(const fs::path &file) {
-      std::vector<json> events;
+    void read_stream_events(const fs::path &file, std::uintmax_t &offset, std::vector<json> &events) {
       std::ifstream in(file, std::ios::binary);
-      for (std::string line; std::getline(in, line);) {
+      in.seekg(static_cast<std::streamoff>(offset));
+      for (std::string line; std::getline(in, line) && !in.eof();) {
+        offset += line.size() + 1;
         if (line.find("\"stream_") == std::string::npos) {
           continue;
         }
@@ -511,7 +545,6 @@ namespace debug_sessions {
       std::ranges::stable_sort(events, {}, [](const json &event) {
         return event["t"].get<std::int64_t>();
       });
-      return events;
     }
   }  // namespace
 
@@ -641,12 +674,13 @@ namespace debug_sessions {
     struct cached_t {
       fs::file_time_type time;
       std::uintmax_t size;
+      std::uintmax_t offset;  ///< End of the complete lines read for stream events.
       json session;
       std::vector<json> stream_events;
     };
 
     static std::mutex cache_mutex;
-    static std::map<std::string, cached_t> cache;  // Reading a whole file again only when it changed.
+    static std::map<std::string, cached_t> cache;  // A file that grew is read from where the last read stopped.
     std::scoped_lock cache_lock {cache_mutex};
     std::map<std::string, cached_t> seen;
 
@@ -658,14 +692,19 @@ namespace debug_sessions {
         continue;
       }
       const auto size = size_of(entry.path());
-      const auto time = entry.last_write_time(ec);
+      std::error_code time_ec;
+      const auto time = entry.last_write_time(time_ec);
       const auto key = entry.path().string();
-      if (const auto it = cache.find(key); it != cache.end() && it->second.time == time && it->second.size == size) {
-        seen.insert(cache.extract(it));
-      } else {
-        seen.insert_or_assign(key, cached_t {time, size, read_session(entry.path(), id, size), stream_events_of(entry.path())});
+      cached_t cached {time, size, 0, nullptr, {}};
+      if (const auto it = cache.find(key); !time_ec && it != cache.end() && time >= it->second.time && size >= it->second.offset) {
+        cached = std::move(it->second);
       }
-      const auto &cached = seen.at(key);
+      if (cached.session.is_null() || cached.time != time || cached.size != size) {
+        cached.time = time;
+        cached.size = size;
+        cached.session = read_session(entry.path(), id, size, time);
+        read_stream_events(entry.path(), cached.offset, cached.stream_events);
+      }
       std::vector<const json *> events;
       for (const auto &event : cached.stream_events) {
         events.push_back(&event);
@@ -673,6 +712,9 @@ namespace debug_sessions {
       json session = cached.session;
       session["unclosed"] = ended_without_closing(events, id);
       sessions.push_back(std::move(session));
+      if (!time_ec) {
+        seen.insert_or_assign(key, std::move(cached));
+      }
     }
     cache = std::move(seen);
 

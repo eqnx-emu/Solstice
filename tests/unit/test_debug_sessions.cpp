@@ -8,6 +8,7 @@
 // standard includes
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -172,6 +173,35 @@ TEST_F(DebugSessionsTest, ListsSessionsSentLateByTheirOwnStart) {
   EXPECT_EQ(sessions[1]["start"], 1000);
 }
 
+TEST_F(DebugSessionsTest, ListsSessionsWithoutTimesByTheirNameOrFileTime) {
+  std::ofstream(dir / "runner-20261205-101010-pcsx-rearmed.jsonl") << "{\"k\":\"info\",\"core\":\"pcsx-rearmed\"}\n{\"t\":0,\"k\":\"r\"}\n";
+  std::ofstream(dir / "untimed.jsonl") << "{\"k\":\"info\"}\n";
+  const auto modified = fs::file_time_type::clock::now() - 1h;
+  fs::last_write_time(dir / "untimed.jsonl", modified);
+
+  std::tm named {};
+  named.tm_year = 2026 - 1900;
+  named.tm_mon = 11;
+  named.tm_mday = 5;
+  named.tm_hour = 10;
+  named.tm_min = 10;
+  named.tm_sec = 10;
+  named.tm_isdst = -1;
+  const auto named_ms = static_cast<std::int64_t>(std::mktime(&named)) * 1000;
+  const auto modified_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::clock_cast<std::chrono::system_clock>(modified).time_since_epoch()).count();
+
+  const auto sessions = debug_sessions::list(dir);
+  ASSERT_EQ(sessions.size(), 2u);
+  for (const auto &session : sessions) {
+    if (session["id"] == "untimed") {
+      EXPECT_NEAR(session["start"].get<double>(), modified_ms, 1000);
+    } else {
+      EXPECT_EQ(session["start"], named_ms);
+    }
+    EXPECT_TRUE(session["end"].is_null());
+  }
+}
+
 TEST_F(DebugSessionsTest, ListsSessionsThatEndedWithoutClosingOnceTheyStopReceiving) {
   const auto config_file = config::sunshine.config_file;
   config::sunshine.config_file = (dir / "sunshine.conf").string();
@@ -201,21 +231,49 @@ TEST_F(DebugSessionsTest, ListsSessionsThatEndedWithoutClosingOnceTheyStopReceiv
   EXPECT_FALSE(unclosed("no-stream"));
 }
 
-TEST_F(DebugSessionsTest, ListReadsAFileAgainOnlyWhenItChanged) {
-  const auto file = dir / "closed.jsonl";
-  debug_sessions::append(dir, "closed", "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n{\"t\":2,\"k\":\"e\",\"ev\":\"stream_end\"}\n", "", 1);
-  const auto written = fs::file_time_type::clock::now() - 1min;
-  fs::last_write_time(file, written);
-  EXPECT_FALSE(debug_sessions::list(dir)[0]["unclosed"]);
+TEST_F(DebugSessionsTest, ListReadsOnlyWhatWasAddedToAFile) {
+  const auto file = dir / "growing.jsonl";
+  const auto add = [&file](const std::string &text) {
+    std::ofstream(file, std::ios::binary | std::ios::app) << text;
+  };
+  const auto rewrite = [&file](const std::string &from, const std::string &to) {
+    auto text = file_handler::read_file(file.string().c_str());
+    text.replace(text.find(from), from.size(), to);
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
+  };
+  const auto listed = [this]() {
+    return debug_sessions::list(dir)[0]["unclosed"].get<bool>();
+  };
+  const auto full_read = [&file]() {
+    return debug_sessions::summarize(debug_sessions::parse_lines(file_handler::read_file(file.string().c_str())), "growing")["unclosed"].get<bool>();
+  };
 
-  auto text = file_handler::read_file(file.string().c_str());
-  text.replace(text.find("stream_end"), 10, "stream_eNd");
-  std::ofstream(file, std::ios::binary | std::ios::trunc) << text;
-  fs::last_write_time(file, written);
-  EXPECT_FALSE(debug_sessions::list(dir)[0]["unclosed"]);
+  add("{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n");
+  EXPECT_TRUE(listed());
+  EXPECT_EQ(listed(), full_read());
+  add("{\"t\":2,\"k\":\"e\",\"ev\":\"stream_e");
+  EXPECT_TRUE(listed());
+  EXPECT_EQ(listed(), full_read());
+  add("nd\"}\n");
+  EXPECT_FALSE(listed());
+  EXPECT_EQ(listed(), full_read());
 
-  fs::last_write_time(file, written + 1s);
-  EXPECT_TRUE(debug_sessions::list(dir)[0]["unclosed"]);
+  // Only what was added is read: a change before it is not seen.
+  rewrite("stream_end", "stream_eNd");
+  add("{\"t\":3,\"k\":\"s\"}\n");
+  EXPECT_FALSE(listed());
+  EXPECT_TRUE(full_read());
+
+  // A file that got smaller, or older, is read again from the start.
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << "{\"t\":1,\"k\":\"e\",\"ev\":\"stream_start\"}\n";
+  EXPECT_TRUE(listed());
+  EXPECT_EQ(listed(), full_read());
+  const auto written = fs::last_write_time(file);
+  rewrite("stream_start", "stream_sTart");
+  add("{\"t\":5,\"k\":\"e\",\"ev\":\"mark\"}\n");
+  fs::last_write_time(file, written - 1h);
+  EXPECT_FALSE(listed());
+  EXPECT_EQ(listed(), full_read());
 }
 
 TEST_F(DebugSessionsTest, DeletedSessionsStayDeleted) {

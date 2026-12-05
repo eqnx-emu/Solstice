@@ -42,7 +42,7 @@ const session = {
 async function mountDebug(query) {
   const fetch = vi.fn(async (url, options) => {
     if (url === './api/debug/sessions') {
-      return { ok: true, json: async () => ({ sessions: [{ id: '20261205-110000-a1b2', client: 'Switch', start: 1000, end: 62000, size: 2048, unclosed: true }, { id: 'closed', start: 1000, end: 2000, size: 10, unclosed: false }] }) }
+      return { ok: true, json: async () => ({ sessions: [{ id: '20261205-110000-a1b2', client: 'Switch', start: 1000, end: 62000, size: 2048, unclosed: true }, { id: 'closed', start: 0, end: null, size: 10, unclosed: false }] }) }
     }
     if (url === './api/debug/sessions/20261205-110000-a1b2') {
       return { ok: true, status: 200, json: async () => (options?.method === 'DELETE' ? { status: true } : session) }
@@ -74,6 +74,7 @@ describe('debug page', () => {
     expect(wrapper.text()).toContain('1:01')
     expect(wrapper.text()).toContain('debug.size_kb {"size":2}')
     expect(wrapper.findAll('.sx-tag').map(tag => tag.text())).toEqual(['debug.unclosed'])
+    expect(wrapper.findAll('tbody th a').map(link => link.text())).toEqual([new Date(1000).toLocaleString(), '-'])
   })
 
   it('shows the charts, worst moments and every event of a session', async () => {
