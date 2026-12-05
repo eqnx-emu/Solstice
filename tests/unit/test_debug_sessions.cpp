@@ -1,0 +1,257 @@
+/**
+ * @file tests/unit/test_debug_sessions.cpp
+ * @brief Test src/debug_sessions.* functions.
+ */
+// test includes
+#include "../tests_common.h"
+
+// standard includes
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <string>
+#include <thread>
+
+// local includes
+#include <src/config.h>
+#include <src/debug_sessions.h>
+#include <src/file_handler.h>
+
+namespace fs = std::filesystem;
+using namespace std::literals;
+using json = nlohmann::json;
+
+namespace {
+  class DebugSessionsTest: public ::testing::Test {
+  protected:
+    fs::path dir;
+
+    void SetUp() override {
+      dir = fs::temp_directory_path() / "sunshine_test_debug_sessions";  // NOSONAR(cpp:S5443): safe for tests
+      fs::remove_all(dir);
+      fs::create_directories(dir);
+    }
+
+    void TearDown() override {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+
+    json read(const std::string &session) const {
+      return debug_sessions::parse_lines(file_handler::read_file((dir / (session + ".jsonl")).string().c_str()));
+    }
+  };
+
+  json sample(std::int64_t t, double total_ms, double shown_fps, double loss_pct, bool docked) {
+    return {{"t", t}, {"k", "s"}, {"total_ms", total_ms}, {"shown_fps", shown_fps}, {"loss_pct", loss_pct}, {"docked", docked}, {"net", "wifi"}, {"net_lost", loss_pct > 0 ? 2 : 0}};
+  }
+}  // namespace
+
+TEST(DebugSessions, AcceptsClientAndRunnerSessionIds) {
+  EXPECT_TRUE(debug_sessions::valid_session_id("20261205-101010-a1b2"));
+  EXPECT_TRUE(debug_sessions::valid_session_id("runner-20261205-101010-pcsx-rearmed"));
+  EXPECT_TRUE(debug_sessions::valid_session_id(std::string(64, 'a')));
+}
+
+TEST(DebugSessions, RejectsSessionIdsThatAreNotPlainFileNames) {
+  EXPECT_FALSE(debug_sessions::valid_session_id(""));
+  EXPECT_FALSE(debug_sessions::valid_session_id(std::string(65, 'a')));
+  EXPECT_FALSE(debug_sessions::valid_session_id("../sunshine"));
+  EXPECT_FALSE(debug_sessions::valid_session_id("a/b"));
+  EXPECT_FALSE(debug_sessions::valid_session_id("a\\b"));
+  EXPECT_FALSE(debug_sessions::valid_session_id("a.b"));
+  EXPECT_FALSE(debug_sessions::valid_session_id("a b"));
+  EXPECT_FALSE(debug_sessions::valid_session_id("nul"));
+  EXPECT_FALSE(debug_sessions::valid_session_id("COM1"));
+  EXPECT_TRUE(debug_sessions::valid_session_id("COM10"));
+}
+
+TEST(DebugSessions, AcceptsOnlyClientJsonObjects) {
+  EXPECT_TRUE(debug_sessions::valid_line(R"({"t":1,"k":"s","rx_fps":60})"));
+  EXPECT_TRUE(debug_sessions::valid_line(R"({"t":1,"k":"e","ev":"mark"})"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1,"k":"h","cap_ms":1})"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1})"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1,"k":3})"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"([1,2])"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1,"k":"s")"));
+  EXPECT_FALSE(debug_sessions::valid_line("not json"));
+}
+
+TEST_F(DebugSessionsTest, AppendsValidLinesAfterAClientHeader) {
+  const auto result = debug_sessions::append(dir, "20261205-101010-a1b2", "{\"t\":1,\"k\":\"info\"}\r\nnot json\n\n{\"t\":2,\"k\":\"s\"}", "Switch", 5);
+  EXPECT_EQ(result.kept, 2u);
+  EXPECT_EQ(result.dropped, 1u);
+  EXPECT_EQ(result.latest, 2);
+
+  debug_sessions::append(dir, "20261205-101010-a1b2", "{\"t\":3,\"k\":\"s\"}\n", "Switch", 9);
+  const auto lines = read("20261205-101010-a1b2");
+  ASSERT_EQ(lines.size(), 4u);
+  EXPECT_EQ(lines[0], json({{"t", 5}, {"k", "h"}, {"client", "Switch"}, {"solstice", PROJECT_VERSION}}));
+  EXPECT_EQ(lines[1]["k"], "info");
+  EXPECT_EQ(lines[3]["t"], 3);
+}
+
+TEST_F(DebugSessionsTest, CreatesNoFileWithoutValidLines) {
+  const auto result = debug_sessions::append(dir, "empty", "nothing\n{\"k\":\"h\"}", "Switch", 1);
+  EXPECT_EQ(result.kept, 0u);
+  EXPECT_EQ(result.dropped, 2u);
+  EXPECT_FALSE(fs::exists(dir / "empty.jsonl"));
+}
+
+TEST_F(DebugSessionsTest, DropsLinesPastTheSessionLimit) {
+  const auto file = dir / "full.jsonl";
+  std::ofstream(file) << "{\"t\":1,\"k\":\"info\"}\n";
+  fs::resize_file(file, debug_sessions::max_session_size - 30);
+
+  const auto result = debug_sessions::append(dir, "full", "{\"t\":2,\"k\":\"s\",\"rx_fps\":60,\"dec_fps\":60}\n{\"t\":3,\"k\":\"s\"}\n", "Switch", 1);
+  EXPECT_EQ(result.kept, 1u);
+  EXPECT_EQ(result.dropped, 1u);
+  EXPECT_LE(fs::file_size(file), debug_sessions::max_session_size);
+}
+
+TEST_F(DebugSessionsTest, RemovesTheOldestSessionsPastTheTotalLimit) {
+  const auto now = fs::file_time_type::clock::now();
+  for (int i = 0; i < 10; ++i) {
+    const auto file = dir / ("old-" + std::to_string(i) + ".jsonl");
+    std::ofstream(file) << "{\"t\":1,\"k\":\"info\"}\n";
+    fs::resize_file(file, debug_sessions::max_session_size - 1000);
+    fs::last_write_time(file, now - std::chrono::hours(20 - i));
+  }
+
+  debug_sessions::append(dir, "new", std::string("{\"t\":1,\"k\":\"s\",\"pad\":\"") + std::string(2 * 1024 * 1024, 'x') + "\"}\n", "Switch", 1);
+
+  EXPECT_FALSE(fs::exists(dir / "old-0.jsonl"));
+  EXPECT_TRUE(fs::exists(dir / "old-1.jsonl"));
+  EXPECT_TRUE(fs::exists(dir / "new.jsonl"));
+}
+
+TEST_F(DebugSessionsTest, ListsSessionsWithClientAndTimes) {
+  debug_sessions::append(dir, "20261205-101010-a1b2", "{\"t\":1000,\"k\":\"info\",\"client\":\"Console\"}\n{\"t\":61000,\"k\":\"s\"}\n", "", 900);
+  std::ofstream(dir / "bad.name.jsonl") << "{}\n";
+
+  const auto sessions = debug_sessions::list(dir);
+  ASSERT_EQ(sessions.size(), 1u);
+  EXPECT_EQ(sessions[0]["id"], "20261205-101010-a1b2");
+  EXPECT_EQ(sessions[0]["client"], "Console");
+  EXPECT_EQ(sessions[0]["start"], 900);
+  EXPECT_EQ(sessions[0]["end"], 61000);
+  EXPECT_EQ(sessions[0]["size"], fs::file_size(dir / "20261205-101010-a1b2.jsonl"));
+}
+
+TEST_F(DebugSessionsTest, RecorderAddsHostSamplesToActiveSessions) {
+  const auto config_file = config::sunshine.config_file;
+  config::sunshine.config_file = (dir / "sunshine.conf").string();
+  const auto debug_dir = debug_sessions::directory();
+
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  debug_sessions::receive("live", std::format("{{\"t\":{},\"k\":\"s\"}}\n", now), "Switch");
+  debug_sessions::receive("sent-later", "{\"t\":1,\"k\":\"s\"}\n", "Switch");
+  {
+    auto recorder = debug_sessions::start_recorder();
+    for (int i = 0; i < 25; ++i) {
+      const auto now = std::chrono::steady_clock::now();
+      debug_sessions::record_encode(now - 4ms, now, now + 2ms);
+      debug_sessions::record_sent();
+      std::this_thread::sleep_for(100ms);
+    }
+  }
+  config::sunshine.config_file = config_file;
+
+  EXPECT_EQ(debug_sessions::parse_lines(file_handler::read_file((debug_dir / "sent-later.jsonl").string().c_str())).size(), 2u);
+
+  const auto lines = debug_sessions::parse_lines(file_handler::read_file((debug_dir / "live.jsonl").string().c_str()));
+  // The first host sample may also count frames encoded before the test.
+  ASSERT_GE(lines.size(), 4u);
+  const auto &host = lines.back();
+  EXPECT_EQ(host["k"], "h");
+  EXPECT_GT(host["cap_fps"].get<double>(), 0);
+  EXPECT_GT(host["sent_fps"].get<double>(), 0);
+  EXPECT_NEAR(host["cap_ms"].get<double>(), 4, 0.5);
+  EXPECT_NEAR(host["enc_ms"].get<double>(), 2, 0.5);
+  EXPECT_TRUE(host["game_fps"].is_null());
+  EXPECT_TRUE(host.contains("gpu_pct"));
+}
+
+TEST(DebugSessions, ParsesLinesSkippingBrokenOnes) {
+  const auto lines = debug_sessions::parse_lines("{\"t\":1,\"k\":\"s\"}\n{\"t\":2,\n[1]\n{\"t\":3,\"k\":\"e\"}");
+  ASSERT_EQ(lines.size(), 2u);
+  EXPECT_EQ(lines[1]["t"], 3);
+}
+
+TEST(DebugSessions, SummaryFindsWorstMomentsAndWhatChanged) {
+  json lines = json::array();
+  lines.push_back({{"t", 0}, {"k", "info"}});
+  for (std::int64_t t = 1000; t <= 60000; t += 1000) {
+    const bool docked = t >= 28000;
+    double total_ms = 40;
+    double shown_fps = 60;
+    double loss_pct = 0;
+    if (t == 30000) {
+      total_ms = 120;
+    }
+    if (t == 31000) {
+      total_ms = 110;  // Too close to the worst one to be listed again.
+    }
+    if (t == 50000) {
+      total_ms = 80;
+      shown_fps = 31;
+      loss_pct = 12;
+    }
+    lines.push_back(sample(t, total_ms, shown_fps, loss_pct, docked));
+    lines.push_back({{"t", t + 10}, {"k", "h"}, {"enc_ms", t == 30000 ? 12.0 : 3.0}});
+  }
+  lines.push_back({{"t", 29500}, {"k", "e"}, {"ev", "docked"}});
+  lines.push_back({{"t", 31000}, {"k", "e"}, {"ev", "mark"}, {"msg", "stutter"}});
+
+  const auto summary = debug_sessions::summarize(lines);
+  EXPECT_EQ(summary["duration_s"], 60);
+  EXPECT_EQ(summary["samples"], 60);
+  EXPECT_EQ(summary["events"], 2);
+  EXPECT_EQ(summary["marks"], 1);
+  EXPECT_EQ(summary["net_lost"], 2);
+
+  const auto &worst = summary["worst"];
+  ASSERT_GE(worst.size(), 3u);
+  EXPECT_EQ(worst[0]["field"], "total_ms");
+  EXPECT_EQ(worst[0]["t"], 30000);
+  EXPECT_EQ(worst[0]["value"], 120);
+  EXPECT_EQ(worst[1]["field"], "total_ms");
+  EXPECT_EQ(worst[1]["t"], 50000);
+
+  const auto &changes = worst[0]["changes"];
+  const auto has = [&changes](const json &change) {
+    return std::find(changes.begin(), changes.end(), change) != changes.end();
+  };
+  EXPECT_TRUE(has({{"event", "docked"}, {"msg", ""}, {"t", 29500}}));
+  EXPECT_TRUE(has({{"event", "mark"}, {"msg", "stutter"}, {"t", 31000}}));
+  EXPECT_TRUE(has({{"field", "docked"}, {"from", false}, {"to", true}}));
+  EXPECT_TRUE(has({{"field", "enc_ms"}, {"from", 3.0}, {"to", 12.0}}));
+  EXPECT_EQ(std::count_if(changes.begin(), changes.end(), [](const json &change) {
+              return change.value("field", "") == "net";
+            }),
+            0);
+
+  const auto lowest_fps = std::find_if(worst.begin(), worst.end(), [](const json &moment) {
+    return moment["field"] == "shown_fps";
+  });
+  ASSERT_NE(lowest_fps, worst.end());
+  EXPECT_EQ((*lowest_fps)["t"], 50000);
+  const auto loss = std::find_if(worst.begin(), worst.end(), [](const json &moment) {
+    return moment["field"] == "loss_pct";
+  });
+  ASSERT_NE(loss, worst.end());
+  EXPECT_EQ((*loss)["value"], 12);
+  EXPECT_EQ(std::count_if(worst.begin(), worst.end(), [](const json &moment) {
+              return moment["field"] == "loss_pct";
+            }),
+            1);
+}
+
+TEST(DebugSessions, SummaryOfAnEmptySession) {
+  const auto summary = debug_sessions::summarize(json::array());
+  EXPECT_EQ(summary["duration_s"], 0);
+  EXPECT_TRUE(summary["avg_total_ms"].is_null());
+  EXPECT_TRUE(summary["worst"].empty());
+}

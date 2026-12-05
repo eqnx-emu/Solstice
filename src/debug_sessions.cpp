@@ -1,0 +1,568 @@
+/**
+ * @file src/debug_sessions.cpp
+ * @brief Definitions for the debug sessions recorded from Equinox clients.
+ */
+// standard includes
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cctype>
+#include <cmath>
+#include <condition_variable>
+#include <fstream>
+#include <map>
+#include <mutex>
+
+// local includes
+#include "config.h"
+#include "debug_sessions.h"
+#include "logging.h"
+#include "platform/common.h"
+
+// platform includes (after the local ones: boost.asio must see winsock2.h first)
+#ifdef _WIN32
+  #include <windows.h>
+#endif
+
+using namespace std::literals;
+namespace fs = std::filesystem;
+
+namespace debug_sessions {
+  namespace {
+    using json = nlohmann::json;
+
+    std::mutex files_mutex;  // Session files and the active sessions.
+    std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> active;
+
+    struct counters_t {
+      std::atomic<std::uint64_t> captured;
+      std::atomic<std::uint64_t> encoded;
+      std::atomic<std::uint64_t> sent;
+      std::atomic<std::uint64_t> cap_us;
+      std::atomic<std::uint64_t> enc_us;
+    } counters;
+
+    std::int64_t unix_ms() {
+      return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    }
+
+    std::string dump(const json &value) {
+      return value.dump(-1, ' ', false, json::error_handler_t::replace);
+    }
+
+    fs::path session_file(const fs::path &dir, std::string_view session) {
+      return dir / (std::string(session) + ".jsonl");
+    }
+
+    bool client_line(const json &value) {
+      if (!value.is_object()) {
+        return false;
+      }
+      const auto kind = value.find("k");
+      return kind != value.end() && kind->is_string() && *kind != "h";
+    }
+
+    std::uintmax_t size_of(const fs::path &file) {
+      std::error_code ec;
+      const auto size = fs::file_size(file, ec);
+      return ec ? 0 : size;
+    }
+
+    /**
+     * @brief Remove the oldest session files, except `keep`, until all fit in max_total_size.
+     */
+    void trim_total(const fs::path &dir, const fs::path &keep) {
+      struct entry_t {
+        fs::file_time_type time;
+        fs::path path;
+        std::uintmax_t size;
+      };
+
+      std::vector<entry_t> files;
+      std::uintmax_t total = 0;
+      std::error_code ec;
+      for (const auto &entry : fs::directory_iterator(dir, ec)) {
+        if (entry.path().extension() != ".jsonl" || !entry.is_regular_file(ec)) {
+          continue;
+        }
+        files.push_back({entry.last_write_time(ec), entry.path(), size_of(entry.path())});
+        total += files.back().size;
+      }
+
+      std::ranges::sort(files, {}, &entry_t::time);
+      for (const auto &file : files) {
+        if (total <= max_total_size) {
+          break;
+        }
+        if (file.path == keep || !fs::remove(file.path, ec)) {
+          continue;
+        }
+        BOOST_LOG(info) << "Debug sessions: removed "sv << file.path.filename().string() << " to stay under the size limit"sv;
+        total -= file.size;
+      }
+    }
+
+    void write(const fs::path &dir, const fs::path &file, const std::string &out) {
+      std::ofstream(file, std::ios::binary | std::ios::app) << out;
+      trim_total(dir, file);
+    }
+
+    double rounded(double value) {
+      return std::round(value * 10) / 10;
+    }
+
+    json optional_json(std::optional<double> value) {
+      return value ? json(*value) : json(nullptr);
+    }
+
+#ifdef _WIN32
+    /**
+     * @brief NVIDIA Management Library, loaded only when the driver installed it.
+     */
+    class nvml_t {
+    public:
+      std::optional<double> gpu_pct;
+      std::optional<double> enc_pct;
+
+      void sample() {
+        gpu_pct.reset();
+        enc_pct.reset();
+        if (!load()) {
+          return;
+        }
+        std::array<unsigned int, 2> utilization {};  // nvmlUtilization_t: gpu, memory
+        if (get_utilization(device, utilization.data()) == 0) {
+          gpu_pct = utilization[0];
+        }
+        unsigned int encoder = 0;
+        unsigned int period = 0;
+        if (get_encoder(device, &encoder, &period) == 0) {
+          enc_pct = encoder;
+        }
+      }
+
+    private:
+      bool tried = false;
+      void *device = nullptr;
+      int (*get_utilization)(void *, unsigned int *) = nullptr;
+      int (*get_encoder)(void *, unsigned int *, unsigned int *) = nullptr;
+
+      bool load() {
+        if (tried) {
+          return device != nullptr;
+        }
+        tried = true;
+        const auto dll = LoadLibraryExA("nvml.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!dll) {
+          return false;
+        }
+        const auto init = reinterpret_cast<int (*)()>(GetProcAddress(dll, "nvmlInit_v2"));
+        const auto get_handle = reinterpret_cast<int (*)(unsigned int, void **)>(GetProcAddress(dll, "nvmlDeviceGetHandleByIndex_v2"));
+        get_utilization = reinterpret_cast<decltype(get_utilization)>(GetProcAddress(dll, "nvmlDeviceGetUtilizationRates"));
+        get_encoder = reinterpret_cast<decltype(get_encoder)>(GetProcAddress(dll, "nvmlDeviceGetEncoderUtilization"));
+        if (!init || !get_handle || !get_utilization || !get_encoder || init() != 0 || get_handle(0, &device) != 0) {
+          device = nullptr;
+          FreeLibrary(dll);
+          return false;
+        }
+        BOOST_LOG(info) << "Debug sessions: reading GPU use from NVML"sv;
+        return true;
+      }
+    };
+#else
+    /**
+     * @brief GPU use is only read through NVML on Windows.
+     */
+    struct nvml_t {
+      std::optional<double> gpu_pct;
+      std::optional<double> enc_pct;
+
+      void sample() {
+        // Not read on this platform.
+      }
+    };
+#endif
+
+    json host_sample(double seconds, nvml_t &nvml) {
+      const auto captured = counters.captured.exchange(0, std::memory_order_relaxed);
+      const auto encoded = counters.encoded.exchange(0, std::memory_order_relaxed);
+      const auto sent = counters.sent.exchange(0, std::memory_order_relaxed);
+      const auto cap_us = counters.cap_us.exchange(0, std::memory_order_relaxed);
+      const auto enc_us = counters.enc_us.exchange(0, std::memory_order_relaxed);
+      nvml.sample();
+
+      return {
+        {"t", unix_ms()},
+        {"k", "h"},
+        {"cap_ms", captured ? json(rounded(cap_us / 1000.0 / captured)) : json(nullptr)},
+        {"enc_ms", encoded ? json(rounded(enc_us / 1000.0 / encoded)) : json(nullptr)},
+        {"cap_fps", rounded(captured / seconds)},
+        {"sent_fps", rounded(sent / seconds)},
+        {"gpu_pct", optional_json(nvml.gpu_pct)},
+        {"enc_pct", optional_json(nvml.enc_pct)},
+        {"game_fps", nullptr},
+      };
+    }
+
+    void record(std::stop_token stop) {
+      platf::set_thread_name("debug_sessions");
+      nvml_t nvml;
+      std::mutex wait_mutex;
+      std::condition_variable_any wake;
+      auto last = std::chrono::steady_clock::now();
+      while (true) {
+        {
+          std::unique_lock lock {wait_mutex};
+          wake.wait_for(lock, stop, 1s, [] {
+            return false;
+          });
+          if (stop.stop_requested()) {
+            return;
+          }
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        const double seconds = std::chrono::duration<double>(now - last).count();
+        last = now;
+
+        std::vector<std::string> sessions;
+        {
+          std::scoped_lock lock {files_mutex};
+          std::erase_if(active, [&now](const auto &entry) {
+            return now - entry.second > 10s;
+          });
+          for (const auto &[session, time] : active) {
+            sessions.push_back(session);
+          }
+        }
+        if (sessions.empty()) {
+          for (auto *counter : {&counters.captured, &counters.encoded, &counters.sent, &counters.cap_us, &counters.enc_us}) {
+            counter->store(0, std::memory_order_relaxed);
+          }
+          continue;
+        }
+
+        const auto line = dump(host_sample(seconds, nvml)) + '\n';
+        const auto dir = directory();
+        std::scoped_lock lock {files_mutex};
+        for (const auto &session : sessions) {
+          const auto file = session_file(dir, session);
+          const auto size = size_of(file);
+          // A session deleted from the web UI is not created again by the host.
+          if (size > 0 && size + line.size() <= max_session_size) {
+            write(dir, file, line);
+          }
+        }
+      }
+    }
+
+    void add_changes(json &changes, const json &before, const json &after, std::initializer_list<const char *> fields, bool big_only) {
+      for (const auto *field : fields) {
+        if (!before.contains(field) || !after.contains(field) || before[field].is_null() || after[field].is_null() || before[field] == after[field]) {
+          continue;
+        }
+        if (big_only && before[field].is_number() && after[field].is_number()) {
+          const auto from = before[field].get<double>();
+          const auto to = after[field].get<double>();
+          if (std::abs(to - from) < std::max(1.0, std::abs(from) / 2)) {
+            continue;
+          }
+        }
+        changes.push_back({{"field", field}, {"from", before[field]}, {"to", after[field]}});
+      }
+    }
+
+    /**
+     * @brief Latest line of `lines` at or before `t`, or null.
+     */
+    const json *at_or_before(const std::vector<const json *> &lines, std::int64_t t) {
+      const json *found = nullptr;
+      for (const auto *line : lines) {
+        if ((*line)["t"].get<std::int64_t>() > t) {
+          break;
+        }
+        found = line;
+      }
+      return found;
+    }
+
+    json changes_at(std::int64_t t, const std::vector<const json *> &samples, const std::vector<const json *> &host, const std::vector<const json *> &events) {
+      json changes = json::array();
+      for (const auto *event : events) {
+        if (std::abs((*event)["t"].get<std::int64_t>() - t) <= 10000) {
+          changes.push_back({{"event", event->value("ev", "")}, {"msg", event->value("msg", "")}, {"t", (*event)["t"]}});
+        }
+      }
+
+      const auto *now = at_or_before(samples, t);
+      const auto *before = at_or_before(samples, t - 10000);
+      if (now && before && now != before) {
+        add_changes(changes, *before, *now, {"docked", "charging", "net", "wifi_bars", "ts_path", "w", "h", "fps", "codec", "kbps_ask", "cpu_mhz", "gpu_mhz", "emc_mhz", "dec_mhz"}, false);
+        add_changes(changes, *before, *now, {"rtt_ms", "temp_c"}, true);
+      }
+      const auto *host_now = at_or_before(host, t + 1000);
+      const auto *host_before = at_or_before(host, t - 10000);
+      if (host_now && host_before && host_now != host_before) {
+        add_changes(changes, *host_before, *host_now, {"cap_ms", "enc_ms", "cap_fps", "gpu_pct", "enc_pct"}, true);
+      }
+      return changes;
+    }
+
+    void pick_worst(json &worst, const char *field, bool highest, const std::vector<const json *> &samples, const std::vector<const json *> &host, const std::vector<const json *> &events) {
+      std::vector<const json *> candidates;
+      for (const auto *sample : samples) {
+        if (sample->contains(field) && (*sample)[field].is_number() && (!highest || (*sample)[field].get<double>() > 0)) {
+          candidates.push_back(sample);
+        }
+      }
+      std::ranges::stable_sort(candidates, [field, highest](const json *a, const json *b) {
+        const auto x = (*a)[field].get<double>();
+        const auto y = (*b)[field].get<double>();
+        return highest ? x > y : x < y;
+      });
+
+      std::vector<std::int64_t> picked;
+      for (const auto *sample : candidates) {
+        const auto t = (*sample)["t"].get<std::int64_t>();
+        if (std::ranges::any_of(picked, [t](std::int64_t other) {
+              return std::abs(other - t) < 10000;
+            })) {
+          continue;
+        }
+        picked.push_back(t);
+        worst.push_back({{"field", field}, {"t", t}, {"value", (*sample)[field]}, {"changes", changes_at(t, samples, host, events)}});
+        if (picked.size() == 3) {
+          break;
+        }
+      }
+    }
+
+    std::optional<double> average(const std::vector<const json *> &samples, const char *field) {
+      double sum = 0;
+      std::size_t count = 0;
+      for (const auto *sample : samples) {
+        if (sample->contains(field) && (*sample)[field].is_number()) {
+          sum += (*sample)[field].get<double>();
+          count++;
+        }
+      }
+      return count ? std::optional {rounded(sum / count)} : std::nullopt;
+    }
+
+    /**
+     * @brief Complete lines of a part of a file, parsed; the first and last may be cut and are then skipped.
+     */
+    std::vector<json> read_part(const fs::path &file, std::uintmax_t offset, std::size_t size) {
+      std::ifstream in(file, std::ios::binary);
+      std::string text(size, '\0');
+      in.seekg(static_cast<std::streamoff>(offset));
+      in.read(text.data(), static_cast<std::streamsize>(size));
+      text.resize(static_cast<std::size_t>(in.gcount()));
+      std::vector<json> lines;
+      for (const auto &line : parse_lines(text)) {
+        lines.push_back(line);
+      }
+      return lines;
+    }
+  }  // namespace
+
+  bool valid_session_id(std::string_view session) {
+    if (session.empty() || session.size() > 64 || !std::ranges::all_of(session, [](unsigned char c) {
+          return std::isalnum(c) || c == '-';
+        })) {
+      return false;
+    }
+    // Windows opens a device for these names whatever the extension.
+    std::string upper(session);
+    std::ranges::transform(upper, upper.begin(), [](unsigned char c) {
+      return static_cast<char>(std::toupper(c));
+    });
+    static constexpr std::array devices {"CON"sv, "PRN"sv, "AUX"sv, "NUL"sv};
+    const bool numbered = upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && std::isdigit(static_cast<unsigned char>(upper[3]));
+    return !numbered && std::ranges::find(devices, upper) == devices.end();
+  }
+
+  bool valid_line(std::string_view line) {
+    return client_line(json::parse(line, nullptr, false));
+  }
+
+  fs::path directory() {
+    return fs::path(config::sunshine.config_file).parent_path() / "debug";
+  }
+
+  append_result_t append(const fs::path &dir, std::string_view session, std::string_view body, std::string_view client, std::int64_t now) {
+    append_result_t result;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const auto file = session_file(dir, session);
+    const auto size = size_of(file);
+
+    const auto header = size == 0 ? dump({{"t", now}, {"k", "h"}, {"client", std::string(client)}, {"solstice", PROJECT_VERSION}}) + '\n' : ""s;
+    std::string out;
+    while (!body.empty()) {
+      const auto end = body.find('\n');
+      auto line = body.substr(0, end);
+      body.remove_prefix(end == std::string_view::npos ? body.size() : end + 1);
+      while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) {
+        line.remove_suffix(1);
+      }
+      if (line.empty()) {
+        continue;
+      }
+      const auto value = json::parse(line, nullptr, false);
+      if (!client_line(value) || size + header.size() + out.size() + line.size() + 1 > max_session_size) {
+        result.dropped++;
+        continue;
+      }
+      if (const auto t = value.find("t"); t != value.end() && t->is_number_integer()) {
+        result.latest = std::max(result.latest.value_or(t->get<std::int64_t>()), t->get<std::int64_t>());
+      }
+      out.append(line);
+      out += '\n';
+      result.kept++;
+    }
+
+    if (result.kept > 0) {
+      write(dir, file, header + out);
+    }
+    return result;
+  }
+
+  append_result_t receive(std::string_view session, std::string_view body, std::string_view client) {
+    std::scoped_lock lock {files_mutex};
+    const auto now = unix_ms();
+    const auto result = append(directory(), session, body, client, now);
+    // Lines kept on the console and sent later get no host samples.
+    if (result.latest && std::abs(now - *result.latest) <= 60000) {
+      active.insert_or_assign(std::string(session), std::chrono::steady_clock::now());
+    }
+    return result;
+  }
+
+  void record_encode(std::optional<std::chrono::steady_clock::time_point> captured, std::chrono::steady_clock::time_point encode_start, std::chrono::steady_clock::time_point encode_end) {
+    using std::chrono::microseconds;
+    counters.encoded.fetch_add(1, std::memory_order_relaxed);
+    counters.enc_us.fetch_add(std::chrono::duration_cast<microseconds>(encode_end - encode_start).count(), std::memory_order_relaxed);
+    if (captured && *captured <= encode_start) {
+      counters.captured.fetch_add(1, std::memory_order_relaxed);
+      counters.cap_us.fetch_add(std::chrono::duration_cast<microseconds>(encode_start - *captured).count(), std::memory_order_relaxed);
+    }
+  }
+
+  void record_sent() {
+    counters.sent.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  std::jthread start_recorder() {
+    return std::jthread {record};
+  }
+
+  json list(const fs::path &dir) {
+    struct entry_t {
+      fs::file_time_type time;
+      json session;
+    };
+
+    std::vector<entry_t> entries;
+    std::error_code ec;
+    for (const auto &entry : fs::directory_iterator(dir, ec)) {
+      const auto id = entry.path().stem().string();
+      if (entry.path().extension() != ".jsonl" || !valid_session_id(id) || !entry.is_regular_file(ec)) {
+        continue;
+      }
+      const auto size = size_of(entry.path());
+      json session {{"id", id}, {"size", size}, {"client", nullptr}, {"start", nullptr}, {"end", nullptr}};
+      for (const auto &line : read_part(entry.path(), 0, 16 * 1024)) {
+        if (session["start"].is_null() && line.contains("t")) {
+          session["start"] = line["t"];
+        }
+        if (session["client"].is_null() && line.contains("client") && line["client"].is_string() && !line["client"].get<std::string>().empty()) {
+          session["client"] = line["client"];
+        }
+      }
+      const auto tail = std::min<std::uintmax_t>(size, 16 * 1024);
+      for (const auto &line : read_part(entry.path(), size - tail, static_cast<std::size_t>(tail))) {
+        if (line.contains("t")) {
+          session["end"] = line["t"];
+        }
+      }
+      entries.push_back({entry.last_write_time(ec), std::move(session)});
+    }
+
+    std::ranges::sort(entries, std::greater {}, &entry_t::time);
+    json sessions = json::array();
+    for (auto &entry : entries) {
+      sessions.push_back(std::move(entry.session));
+    }
+    return sessions;
+  }
+
+  json parse_lines(std::string_view text) {
+    json lines = json::array();
+    while (!text.empty()) {
+      const auto end = text.find('\n');
+      auto value = json::parse(text.substr(0, end), nullptr, false);
+      text.remove_prefix(end == std::string_view::npos ? text.size() : end + 1);
+      if (value.is_object()) {
+        lines.push_back(std::move(value));
+      }
+    }
+    return lines;
+  }
+
+  json summarize(const json &lines) {
+    std::vector<const json *> samples;
+    std::vector<const json *> host;
+    std::vector<const json *> events;
+    std::optional<std::int64_t> first;
+    std::optional<std::int64_t> last;
+    for (const auto &line : lines) {
+      if (!line.contains("t") || !line["t"].is_number_integer() || !line.contains("k")) {
+        continue;
+      }
+      const auto t = line["t"].get<std::int64_t>();
+      first = std::min(first.value_or(t), t);
+      last = std::max(last.value_or(t), t);
+      if (line["k"] == "s") {
+        samples.push_back(&line);
+      } else if (line["k"] == "h") {
+        host.push_back(&line);
+      } else if (line["k"] == "e") {
+        events.push_back(&line);
+      }
+    }
+    const auto by_time = [](const json *a, const json *b) {
+      return (*a)["t"].get<std::int64_t>() < (*b)["t"].get<std::int64_t>();
+    };
+    std::ranges::stable_sort(samples, by_time);
+    std::ranges::stable_sort(host, by_time);
+    std::ranges::stable_sort(events, by_time);
+
+    std::int64_t net_lost = 0;
+    for (const auto *sample : samples) {
+      if (sample->contains("net_lost") && (*sample)["net_lost"].is_number_integer()) {
+        net_lost += (*sample)["net_lost"].get<std::int64_t>();
+      }
+    }
+
+    json worst = json::array();
+    pick_worst(worst, "total_ms", true, samples, host, events);
+    pick_worst(worst, "shown_fps", false, samples, host, events);
+    pick_worst(worst, "loss_pct", true, samples, host, events);
+
+    return {
+      {"duration_s", first ? (*last - *first) / 1000 : 0},
+      {"samples", samples.size()},
+      {"events", events.size()},
+      {"marks", std::ranges::count_if(events, [](const json *event) {
+         return event->value("ev", "") == "mark";
+       })},
+      {"net_lost", net_lost},
+      {"avg_shown_fps", optional_json(average(samples, "shown_fps"))},
+      {"avg_total_ms", optional_json(average(samples, "total_ms"))},
+      {"avg_kbps_real", optional_json(average(samples, "kbps_real"))},
+      {"avg_host_enc_ms", optional_json(average(host, "enc_ms"))},
+      {"worst", std::move(worst)},
+    };
+  }
+}  // namespace debug_sessions

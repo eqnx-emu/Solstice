@@ -47,6 +47,7 @@
 #include "config.h"
 #include "confighttp.h"
 #include "crypto.h"
+#include "debug_sessions.h"
 #include "display_device.h"
 #include "file_handler.h"
 #include "globals.h"
@@ -1824,6 +1825,120 @@ namespace confighttp {
   }
 
   /**
+   * @brief List the debug sessions recorded from Equinox clients.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/debug/sessions|:| GET|:| null}
+   */
+  void getDebugSessions(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json output_tree;
+    output_tree["sessions"] = debug_sessions::list(debug_sessions::directory());
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Find the file of the debug session named in the request path.
+   * @param response The HTTP response object, answered 404 when there is no such session.
+   * @param request The HTTP request object.
+   * @return Path of the session file, or empty when it was answered 404.
+   */
+  std::filesystem::path debug_session_file(const resp_https_t &response, const req_https_t &request) {
+    const std::string id = request->path_match[1];
+    auto file = debug_sessions::directory() / (id + ".jsonl");
+    if (std::error_code ec; !debug_sessions::valid_session_id(id) || !std::filesystem::is_regular_file(file, ec)) {
+      not_found(response, "Debug session not found");
+      return {};
+    }
+    return file;
+  }
+
+  /**
+   * @brief Get the lines of a debug session and its summary.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/debug/sessions/20261205-101010-a1b2|:| GET|:| null}
+   */
+  void getDebugSession(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    const auto file = debug_session_file(response, request);
+    if (file.empty()) {
+      return;
+    }
+    nlohmann::json output_tree;
+    output_tree["lines"] = debug_sessions::parse_lines(file_handler::read_file(file.string().c_str()));
+    output_tree["summary"] = debug_sessions::summarize(output_tree["lines"]);
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Download the JSON lines file of a debug session.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/debug/sessions/20261205-101010-a1b2/download|:| GET|:| null}
+   */
+  void downloadDebugSession(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    const auto file = debug_session_file(response, request);
+    if (file.empty()) {
+      return;
+    }
+    SimpleWeb::CaseInsensitiveMultimap headers;
+    headers.emplace("Content-Type", "application/x-ndjson");
+    headers.emplace("Content-Disposition", std::format("attachment; filename=\"{}\"", file.filename().string()));
+    headers.emplace("X-Frame-Options", "DENY");
+    headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
+    response->write(SimpleWeb::StatusCode::success_ok, file_handler::read_file(file.string().c_str()), headers);
+  }
+
+  /**
+   * @brief Delete a debug session.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/debug/sessions/20261205-101010-a1b2|:| DELETE|:| null}
+   */
+  void deleteDebugSession(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    const auto file = debug_session_file(response, request);
+    if (file.empty()) {
+      return;
+    }
+    std::error_code ec;
+    nlohmann::json output_tree;
+    output_tree["status"] = std::filesystem::remove(file, ec);
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Forget the saved login of this browser.
    *
    * The response to a signed-in browser is always 401, so that it also drops the credentials it holds in memory.
@@ -2653,6 +2768,10 @@ namespace confighttp {
     server.resource["^/api/covers/([0-9]+)$"]["GET"] = getCover;
     server.resource["^/api/covers/upload$"]["POST"] = uploadCover;
     server.resource["^/api/csrf-token$"]["GET"] = getCSRFToken;
+    server.resource["^/api/debug/sessions$"]["GET"] = getDebugSessions;
+    server.resource["^/api/debug/sessions/([A-Za-z0-9-]+)$"]["GET"] = getDebugSession;
+    server.resource["^/api/debug/sessions/([A-Za-z0-9-]+)$"]["DELETE"] = deleteDebugSession;
+    server.resource["^/api/debug/sessions/([A-Za-z0-9-]+)/download$"]["GET"] = downloadDebugSession;
     server.resource["^/api/logout$"]["POST"] = logout;
     server.resource["^/api/password$"]["POST"] = savePassword;
     server.resource["^/api/pin$"]["DELETE"] = cancelPairing;
