@@ -20,6 +20,10 @@ namespace {
 
 namespace nvprefs {
 
+  bool should_delete_undo_file(bool readable, bool restored, bool saved) {
+    return !readable || (restored && saved);
+  }
+
   /**
    * @brief Private state owned by the NVIDIA preferences interface.
    */
@@ -81,18 +85,24 @@ namespace nvprefs {
     if (auto undo_file = undo_file_t::open_existing_file(pimpl->undo_file_path, access_denied)) {
       // Try to restore from the undo file
       info_message("Opened undo file from previous improper termination");
-      if (auto undo_data = undo_file->read_undo_data()) {
+      const auto undo_data = undo_file->read_undo_data();
+      bool restored = false;
+      bool saved = false;
+      if (undo_data) {
         // Save whatever was restored even if another setting failed
-        const bool restored = pimpl->driver_settings.restore_global_profile_to_undo(*undo_data);
-        if (pimpl->driver_settings.save_settings() && restored) {
+        restored = pimpl->driver_settings.restore_global_profile_to_undo(*undo_data);
+        saved = pimpl->driver_settings.save_settings();
+        if (restored && saved) {
           info_message("Restored global profile settings from undo file - deleting the file");
-        } else {
-          error_message("Failed to restore global profile settings from undo file, deleting the file anyway");
         }
       } else {
         error_message("Coulnd't read undo file, deleting the file anyway");
       }
 
+      if (!should_delete_undo_file(undo_data.has_value(), restored, saved)) {
+        error_message("Failed to restore global profile settings from undo file, keeping the file for the next start");
+        return false;
+      }
       if (!undo_file->delete_file()) {
         error_message("Couldn't delete undo file");
         return false;

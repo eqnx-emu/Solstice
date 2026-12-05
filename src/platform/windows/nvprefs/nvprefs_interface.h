@@ -11,6 +11,16 @@
 namespace nvprefs {
 
   /**
+   * @brief Decide whether the undo file found at startup can be deleted.
+   *
+   * @param readable Whether the undo file could be read.
+   * @param restored Whether every setting in it was restored.
+   * @param saved Whether the driver settings were saved afterwards.
+   * @return True when nothing is left to retry, false to keep the file for the next start.
+   */
+  bool should_delete_undo_file(bool readable, bool restored, bool saved);
+
+  /**
    * @brief High-level NVIDIA profile preferences interface with undo support.
    */
   class nvprefs_interface {

@@ -10,6 +10,7 @@
 
   // local includes
   #include "src/platform/windows/nvprefs/driver_settings.h"
+  #include "src/platform/windows/nvprefs/nvprefs_interface.h"
 
 namespace {
 
@@ -69,9 +70,9 @@ TEST(NvPrefsDriverSettingsTest, RestoresOnlyWhileOurValueIsSet) {
 }
 
 /**
- * @brief Apply then restore: an absent value is replaced and later removed, unless the user changed it meanwhile.
+ * @brief A low latency undo record read back after a restart restores only while our value is still set.
  */
-TEST(NvPrefsDriverSettingsTest, ApplyRestoreSequence) {
+TEST(NvPrefsDriverSettingsTest, LowLatencyUndoRecordAfterRestartMatchesOnlyOurValue) {
   auto setting = prerender_limit_setting(NVDRS_DEFAULT_PROFILE_LOCATION, true);
   setting.u32CurrentValue = PRERENDERLIMIT_APP_CONTROLLED;
   ASSERT_FALSE(nvprefs::is_user_setting(setting));
@@ -92,6 +93,17 @@ TEST(NvPrefsDriverSettingsTest, ApplyRestoreSequence) {
   auto changed_by_user = applied;
   changed_by_user.u32CurrentValue = 3;
   EXPECT_FALSE(nvprefs::holds_our_value(changed_by_user, *record));
+}
+
+/**
+ * @brief The undo file found at startup is kept for the next start unless everything was restored and saved.
+ */
+TEST(NvPrefsDriverSettingsTest, KeepsUndoFileUntilRestoredAndSaved) {
+  EXPECT_TRUE(nvprefs::should_delete_undo_file(true, true, true));
+  EXPECT_FALSE(nvprefs::should_delete_undo_file(true, false, true));
+  EXPECT_FALSE(nvprefs::should_delete_undo_file(true, true, false));
+  EXPECT_FALSE(nvprefs::should_delete_undo_file(true, false, false));
+  EXPECT_TRUE(nvprefs::should_delete_undo_file(false, false, false));
 }
 
 /**
