@@ -4,10 +4,13 @@
  */
 
 // standard includes
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <mutex>
 #include <optional>
 #include <queue>
 #include <utility>
@@ -25,6 +28,7 @@ extern "C" {
 
 // local includes
 #include "config.h"
+#include "debug_sessions.h"
 #include "display_device.h"
 #include "globals.h"
 #include "input.h"
@@ -528,6 +532,9 @@ namespace stream {
 
       safe::mail_raw_t::event_t<bool> idr_events;  ///< Event requesting an instantaneous decoder refresh frame.
       safe::mail_raw_t::event_t<std::pair<int64_t, int64_t>> invalidate_ref_frames_events;  ///< Event carrying the reference-frame range to invalidate.
+      safe::mail_raw_t::event_t<std::shared_ptr<video::bitrate_request_t>> bitrate_events;  ///< Event carrying the bitrate the encoder should switch to.
+      std::timed_mutex bitrate_mutex;  ///< Serializes bitrate changes.
+      std::shared_ptr<std::atomic<int>> bitrate;  ///< Bitrate in Kbps the encoder runs with, written by the encode thread.
 
       std::unique_ptr<platf::deinit_t> qos;  ///< Lifetime guard for video-socket QoS configuration.
     } video;  ///< Video worker thread state for the active stream.
@@ -1685,6 +1692,7 @@ namespace stream {
       } else {
         frame_header.frame_processing_latency = 0;
       }
+      debug_sessions::record_sent();
 
       auto fecPercentage = config::stream.fec_percentage;
 
@@ -2261,6 +2269,11 @@ namespace stream {
     audio::capture(session->mail, session->config.audio, session);
   }
 
+  int clamp_bitrate(int requested_kbps, int launch_kbps, int max_bitrate_kbps) {
+    const int ceiling = max_bitrate_kbps > 0 ? std::min(launch_kbps, max_bitrate_kbps) : launch_kbps;
+    return std::clamp(requested_kbps, std::min(MIN_LIVE_BITRATE_KBPS, ceiling), ceiling);
+  }
+
   namespace session {
     std::atomic_uint running_sessions;  ///< Running sessions.
 
@@ -2277,6 +2290,38 @@ namespace stream {
     const std::string &client_cert(session_t &session) {
       return session.client_cert;
     }
+
+    std::optional<bitrate_change_t> change_bitrate(session_t &session, std::string_view cert, int kbps, std::chrono::steady_clock::time_point deadline) {
+      if (cert.empty() || session.client_cert != cert) {
+        return std::nullopt;
+      }
+
+      bitrate_change_t change {*session.video.bitrate, clamp_bitrate(kbps, session.config.monitor.bitrate, config::video.max_bitrate), false};
+      std::unique_lock lock {session.video.bitrate_mutex, deadline};
+      if (!lock) {
+        return change;
+      }
+      change.old_kbps = *session.video.bitrate;
+
+      auto request = std::make_shared<video::bitrate_request_t>();
+      request->kbps = change.new_kbps;
+      request->current = session.video.bitrate;
+      auto confirmation = request->applied.get_future();
+      session.video.bitrate_events->raise(request);
+
+      if (confirmation.wait_until(deadline) == std::future_status::ready) {
+        change.applied = confirmation.get();
+      } else if (auto expected = video::bitrate_request_t::state_e::pending; request->state.compare_exchange_strong(expected, video::bitrate_request_t::state_e::withdrawn)) {
+        session.video.bitrate_events->try_pop();
+      }
+      return change;
+    }
+
+#ifdef SUNSHINE_TESTS
+    safe::mail_t test_mail(session_t &session) {
+      return session.mail;
+    }
+#endif
 
     /**
      * @brief Stop the active streaming session and prevent new packets from being queued.
@@ -2345,6 +2390,7 @@ namespace stream {
 #ifdef _WIN32
         if (nvprefs_instance.load()) {
           nvprefs_instance.restore_frame_limiter();
+          nvprefs_instance.restore_low_latency();
           nvprefs_instance.unload();
         }
 #endif
@@ -2407,6 +2453,10 @@ namespace stream {
           nvprefs_instance.apply_frame_limiter(static_cast<uint32_t>(session.config.monitor.framerate));
           nvprefs_instance.unload();
         }
+        if (config::video.nv_low_latency && nvprefs_instance.load()) {
+          nvprefs_instance.apply_low_latency();
+          nvprefs_instance.unload();
+        }
 #endif
 #if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
         system_tray::update_tray_playing(proc::proc.get_last_run_app_name());
@@ -2442,6 +2492,8 @@ namespace stream {
 
       session->video.idr_events = mail->event<bool>(mail::idr);
       session->video.invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+      session->video.bitrate_events = mail->event<std::shared_ptr<video::bitrate_request_t>>(mail::bitrate);
+      session->video.bitrate = std::make_shared<std::atomic<int>>(config.monitor.bitrate);
       session->video.lowseq = 0;
       session->video.ping_payload = launch_session.av_ping_payload;
       if (config.encryptionFlagsEnabled & SS_ENC_VIDEO) {

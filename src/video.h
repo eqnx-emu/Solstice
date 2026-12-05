@@ -5,7 +5,9 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <string_view>
 
 // local includes
@@ -455,7 +457,47 @@ namespace video {
      * @param last_frame Last frame.
      */
     virtual void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) = 0;
+
+    /**
+     * @brief Change the target bitrate of the running encoder.
+     *
+     * @param kbps New target bitrate in Kbps.
+     * @return True when the encoder applied the new bitrate.
+     */
+    virtual bool set_bitrate(int kbps) {
+      return false;
+    }
   };
+
+  /**
+   * @brief Bitrate change the client asked the encode thread of its stream to apply.
+   */
+  struct bitrate_request_t {
+    /**
+     * @brief Who owns the request.
+     */
+    enum class state_e : int {
+      pending,  ///< Waiting for the encode thread.
+      taken,  ///< The encode thread is applying it.
+      withdrawn,  ///< The requester gave up; the encode thread must not apply it.
+    };
+
+    int kbps = 0;  ///< New target bitrate in Kbps.
+    std::atomic<state_e> state {state_e::pending};  ///< Who owns the request.
+    std::promise<bool> applied;  ///< Receives whether the encoder applied the bitrate.
+    std::shared_ptr<std::atomic<int>> current;  ///< Bitrate the stream's encoder runs with, updated when applied.
+  };
+
+  /**
+   * @brief Apply a bitrate request to a running encoder and report the result to the requester.
+   * @details A withdrawn request is dropped. An applied bitrate is stored in `request.current` even when the
+   * requester stopped waiting, so the stored bitrate always matches the encoder.
+   *
+   * @param session Running encoder.
+   * @param config Encoder configuration, whose bitrate follows the applied change.
+   * @param request Requested bitrate and the promise to fulfill.
+   */
+  void apply_bitrate_request(encode_session_t &session, config_t &config, bitrate_request_t &request);
 
   // encoders
   extern encoder_t software;
@@ -745,6 +787,13 @@ namespace video {
    * @return 0 when a usable encoder is selected; nonzero when probing fails.
    */
   int probe_encoders();
+
+  /**
+   * @brief Report whether the selected encoder can change its bitrate while streaming.
+   *
+   * @return True for the native NVENC encoder.
+   */
+  bool live_bitrate_supported();
 
   // Several NTSC standard refresh rates are hardcoded here, because their
   // true rate requires a denominator of 1001. ffmpeg's av_d2q() would assume it could

@@ -403,6 +403,11 @@ namespace platf {
     return {port, std::string {data}};
   }
 
+  std::string get_tailscale_address() {
+    // Not detected here yet: Solstice ships for Windows.
+    return {};
+  }
+
   std::string get_mac_address(const std::string_view &address) {
     auto ifaddrs = get_ifaddrs();
 

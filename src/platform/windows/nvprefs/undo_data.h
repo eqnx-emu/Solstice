@@ -31,6 +31,7 @@ namespace nvprefs {
 
       std::optional<opengl_swapchain_t> opengl_swapchain;  ///< Opengl swapchain.
       std::optional<opengl_swapchain_t> frame_limiter;  ///< Base profile frame rate limiter, same value/undo shape.
+      std::optional<opengl_swapchain_t> low_latency;  ///< Base profile maximum pre-rendered frames, same value/undo shape.
     };
 
     /**
@@ -67,6 +68,26 @@ namespace nvprefs {
      * @brief Forget the frame rate limiter undo record.
      */
     void clear_frame_limiter();
+
+    /**
+     * @brief Set the maximum pre-rendered frames value applied for the current stream.
+     *
+     * @param our_value Maximum pre-rendered frames value applied by Sunshine.
+     * @param undo_value Previous value to restore, if present.
+     */
+    void set_low_latency(uint32_t our_value, std::optional<uint32_t> undo_value);
+
+    /**
+     * @brief Get the maximum pre-rendered frames undo record.
+     *
+     * @return Stored override and optional restore value.
+     */
+    std::optional<data_t::opengl_swapchain_t> get_low_latency() const;
+
+    /**
+     * @brief Forget the maximum pre-rendered frames undo record.
+     */
+    void clear_low_latency();
 
     /**
      * @brief Check whether any setting still needs restoring.

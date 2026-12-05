@@ -95,6 +95,13 @@ namespace net {
     return WAN;
   }
 
+  bool is_tailscale_range(const std::string_view &address) {
+    boost::system::error_code ec;
+    const auto addr = ip::make_address_v4(address, ec);
+    const auto range = ip::make_network_v4("100.64.0.0/10"sv);
+    return !ec && range.hosts().find(addr) != range.hosts().end();
+  }
+
   /**
    * @brief Convert a network enum value to configuration text.
    */

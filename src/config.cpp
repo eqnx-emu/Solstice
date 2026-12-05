@@ -775,6 +775,7 @@ namespace config {
     true,  // nv_opengl_vulkan_on_dxgi
     true,  // nv_sunshine_high_power_mode
     false,  // nv_frame_limiter
+    false,  // nv_low_latency
     {},  // nv_legacy
 
     {
@@ -1672,6 +1673,7 @@ namespace config {
     bool_f(vars, "nvenc_realtime_hags", video.nv_realtime_hags);
     bool_f(vars, "nvenc_opengl_vulkan_on_dxgi", video.nv_opengl_vulkan_on_dxgi);
     bool_f(vars, "nvenc_frame_limiter", video.nv_frame_limiter);
+    bool_f(vars, "nvenc_low_latency", video.nv_low_latency);
     bool_f(vars, "nvenc_latency_over_power", video.nv_sunshine_high_power_mode);
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)

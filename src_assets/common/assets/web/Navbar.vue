@@ -42,6 +42,7 @@ export default {
         { to: '/pin', label: 'navbar.pairing' },
         { to: '/config', label: 'navbar.configuration' },
         { to: '/troubleshooting', label: 'navbar.troubleshoot' },
+        { to: '/debug', label: 'navbar.debug' },
       ],
     }
   },

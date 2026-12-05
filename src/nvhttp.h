@@ -10,6 +10,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -24,6 +25,10 @@
 
 // local includes
 #include "crypto.h"
+
+namespace stream {
+  struct bitrate_change_t;
+}  // namespace stream
 
 /**
  * @brief Contains all the functions and variables related to the nvhttp (GameStream) server.
@@ -461,6 +466,16 @@ namespace nvhttp {
      * @brief Reload paired-client authorization state from the configured state file.
      */
     void reload_client_state();
+
+    /**
+     * @brief Build the XML reply of the live bitrate endpoint.
+     *
+     * @param kbps_arg Value of the `kbps` query parameter.
+     * @param live_bitrate Whether the encoder can change its bitrate while streaming.
+     * @param change Applies a valid bitrate and returns the outcome for each stream, empty when the client has none.
+     * @return Serialized XML reply.
+     */
+    std::string bitrate_reply_xml(std::string_view kbps_arg, bool live_bitrate, const std::function<std::vector<stream::bitrate_change_t>(int)> &change);
   }  // namespace test_support
 #endif
 }  // namespace nvhttp

@@ -74,7 +74,8 @@ namespace nlohmann {
     static void to_json(json &j, const data_t &data) {
       j = json {
         {"opengl_swapchain", data.opengl_swapchain},
-        {"frame_limiter", data.frame_limiter}
+        {"frame_limiter", data.frame_limiter},
+        {"low_latency", data.low_latency}
       };
     }
 
@@ -89,6 +90,9 @@ namespace nlohmann {
       // Undo files written by older versions don't have this key
       if (j.contains("frame_limiter")) {
         j.at("frame_limiter").get_to(data.frame_limiter);
+      }
+      if (j.contains("low_latency")) {
+        j.at("low_latency").get_to(data.low_latency);
       }
     }
   };
@@ -152,8 +156,23 @@ namespace nvprefs {
     data.frame_limiter = std::nullopt;
   }
 
+  void undo_data_t::set_low_latency(uint32_t our_value, std::optional<uint32_t> undo_value) {
+    data.low_latency = data_t::opengl_swapchain_t {
+      our_value,
+      undo_value
+    };
+  }
+
+  std::optional<undo_data_t::data_t::opengl_swapchain_t> undo_data_t::get_low_latency() const {
+    return data.low_latency;
+  }
+
+  void undo_data_t::clear_low_latency() {
+    data.low_latency = std::nullopt;
+  }
+
   bool undo_data_t::empty() const {
-    return !data.opengl_swapchain && !data.frame_limiter;
+    return !data.opengl_swapchain && !data.frame_limiter && !data.low_latency;
   }
 
   std::string undo_data_t::write() const {
@@ -186,6 +205,9 @@ namespace nvprefs {
     // Keep the oldest limiter undo value, since that one is the user's own setting
     if (const auto &limiter_data = newer_data.get_frame_limiter(); limiter_data && !data.frame_limiter) {
       set_frame_limiter(limiter_data->our_value, limiter_data->undo_value);
+    }
+    if (const auto &low_latency_data = newer_data.get_low_latency(); low_latency_data && !data.low_latency) {
+      set_low_latency(low_latency_data->our_value, low_latency_data->undo_value);
     }
   }
 

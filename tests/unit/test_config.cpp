@@ -67,6 +67,10 @@ TEST(ConfigDefaultsTest, LeavesNvidiaFrameLimiterOff) {
   EXPECT_FALSE(config::video.nv_frame_limiter);
 }
 
+TEST(ConfigDefaultsTest, LeavesNvidiaLowLatencyOff) {
+  EXPECT_FALSE(config::video.nv_low_latency);
+}
+
 TEST(ConfigDefaultsTest, TreatsFp16SdrCapturesAsLinear) {
   EXPECT_FALSE(config::video.fp16_sdr_gamma_encoded);
 }
@@ -237,6 +241,21 @@ TEST_F(ConfigPersistenceTest, ParsesNvencFrameLimiterOption) {
 
   config::apply_config_for_test("nvenc_frame_limiter = disabled\n");
   EXPECT_FALSE(config::video.nv_frame_limiter);
+}
+
+/**
+ * @brief Verify the NVIDIA low latency option can be toggled.
+ */
+TEST_F(ConfigPersistenceTest, ParsesNvencLowLatencyOption) {
+  const auto apps_file = config_file().parent_path() / "sunshine_test_config_apps.json";
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
+
+  config::apply_config_for_test("nvenc_low_latency = enabled\n");
+  EXPECT_TRUE(config::video.nv_low_latency);
+
+  config::apply_config_for_test("nvenc_low_latency = disabled\n");
+  EXPECT_FALSE(config::video.nv_low_latency);
 }
 
 #ifdef _WIN32

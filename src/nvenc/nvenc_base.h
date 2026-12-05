@@ -92,6 +92,14 @@ namespace NVENC_NAMESPACE {
      */
     bool invalidate_ref_frames(uint64_t first_frame, uint64_t last_frame) override;
 
+    /**
+     * @brief Change the target bitrate with `NvEncReconfigureEncoder()`, without resetting the encoder or forcing an IDR.
+     * @details Average bitrate, maximum bitrate, VBV buffer size and VBV initial delay scale proportionally.
+     * @param kbps New target bitrate in Kbps.
+     * @return `true` on success, `false` on error. The previous bitrate stays in effect after an error.
+     */
+    bool set_bitrate(int kbps) override;
+
   protected:
     /**
      * @brief Required. Used for loading NvEnc library and setting `nvenc` variable with `NvEncodeAPICreateInstance()`.
@@ -345,6 +353,9 @@ namespace NVENC_NAMESPACE {
     ) const;
 
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
+
+    NV_ENC_INITIALIZE_PARAMS running_init_params {};  ///< Parameters the encoder runs with, reused by `NvEncReconfigureEncoder()`.
+    NV_ENC_CONFIG running_enc_config {};  ///< Encoder configuration `running_init_params.encodeConfig` points to.
 
     struct {
       uint64_t last_encoded_frame_index = 0;

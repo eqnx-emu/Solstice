@@ -12,10 +12,12 @@ extern "C" {
 // standard includes
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <format>
 #include <set>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 // lib includes
 #include <boost/asio.hpp>
@@ -635,6 +637,30 @@ namespace rtsp_stream {
     }
 
     /**
+     * @brief Ask the streams of a client to change their video bitrate.
+     * @param cert The client certificate.
+     * @param kbps Requested bitrate in Kbps.
+     * @return Outcome of the change of each stream of the client.
+     */
+    std::vector<stream::bitrate_change_t> change_bitrate_by_cert(std::string_view cert, int kbps) {
+      std::vector<std::shared_ptr<stream::session_t>> sessions;
+      {
+        auto lg = _session_slots.lock();
+        sessions.assign(_session_slots->begin(), _session_slots->end());
+      }
+
+      // Waiting for the encode threads happens outside the slot lock so RTSP and session cleanup are not held up.
+      const auto deadline = std::chrono::steady_clock::now() + stream::BITRATE_CONFIRM_TIMEOUT;
+      std::vector<stream::bitrate_change_t> changes;
+      for (const auto &session : sessions) {
+        if (auto change = stream::session::change_bitrate(*session, cert, kbps, deadline)) {
+          changes.push_back(*change);
+        }
+      }
+      return changes;
+    }
+
+    /**
      * @brief Removes the provided session from the set of sessions.
      * @param session The session to remove.
      */
@@ -718,6 +744,10 @@ namespace rtsp_stream {
   void terminate_sessions_by_cert(std::string_view cert) {
     server.clear_by_cert(cert);
     input::terminate_gamepads(cert);
+  }
+
+  std::vector<stream::bitrate_change_t> change_bitrate_by_cert(std::string_view cert, int kbps) {
+    return server.change_bitrate_by_cert(cert, kbps);
   }
 
   /**

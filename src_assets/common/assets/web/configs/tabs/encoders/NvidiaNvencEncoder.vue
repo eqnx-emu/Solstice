@@ -121,6 +121,15 @@ const config = ref(props.config)
                       default="false"
             ></Checkbox>
 
+            <!-- NVIDIA low latency mode -->
+            <Checkbox v-if="platform === 'windows'"
+                      class="mb-3"
+                      id="nvenc_low_latency"
+                      locale-prefix="config"
+                      v-model="config.nvenc_low_latency"
+                      default="false"
+            ></Checkbox>
+
             <!-- NVENC H264 CAVLC -->
             <Checkbox class="mb-3"
                       id="nvenc_h264_cavlc"

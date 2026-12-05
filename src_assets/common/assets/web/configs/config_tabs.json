@@ -122,6 +122,7 @@
       "nvenc_latency_over_power": "enabled",
       "nvenc_opengl_vulkan_on_dxgi": "enabled",
       "nvenc_frame_limiter": "disabled",
+      "nvenc_low_latency": "disabled",
       "nvenc_h264_cavlc": "disabled"
     }
   },

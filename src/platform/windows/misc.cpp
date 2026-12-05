@@ -57,6 +57,7 @@
 #include "src/entry_handler.h"
 #include "src/globals.h"
 #include "src/logging.h"
+#include "src/network.h"
 #include "src/platform/common.h"
 #include "src/platform/permissions.h"
 #include "src/utility.h"
@@ -239,6 +240,22 @@ namespace platf {
     }
     BOOST_LOG(warning) << "Unable to find MAC address for "sv << address;
     return "00:00:00:00:00:00"s;
+  }
+
+  std::string get_tailscale_address() {
+    adapteraddrs_t adapter_addresses = get_adapteraddrs();
+    for (auto adapter_pos = adapter_addresses.get(); adapter_pos != nullptr; adapter_pos = adapter_pos->Next) {
+      // The driver names its adapter "Tailscale Tunnel"; the friendly name can be renamed.
+      if (adapter_pos->OperStatus != IfOperStatusUp || std::wstring_view {adapter_pos->Description}.find(L"Tailscale") == std::wstring_view::npos) {
+        continue;
+      }
+      for (auto addr_pos = adapter_pos->FirstUnicastAddress; addr_pos != nullptr; addr_pos = addr_pos->Next) {
+        if (auto address = from_sockaddr(addr_pos->Address.lpSockaddr); net::is_tailscale_range(address)) {
+          return address;
+        }
+      }
+    }
+    return {};
   }
 
   /**
