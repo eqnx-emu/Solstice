@@ -51,6 +51,50 @@ TEST(NvPrefsDriverSettingsTest, IgnoresPredefinedAndInheritedValues) {
 }
 
 /**
+ * @brief Restoring only touches the setting while it still holds the value Sunshine applied.
+ */
+TEST(NvPrefsDriverSettingsTest, RestoresOnlyWhileOurValueIsSet) {
+  const nvprefs::undo_data_t::data_t::opengl_swapchain_t record {nvprefs::low_latency_prerender_limit, std::nullopt};
+
+  auto setting = prerender_limit_setting(NVDRS_CURRENT_PROFILE_LOCATION, false);
+  setting.u32CurrentValue = nvprefs::low_latency_prerender_limit;
+  EXPECT_TRUE(nvprefs::holds_our_value(setting, record));
+
+  setting.u32CurrentValue = 2;
+  EXPECT_FALSE(nvprefs::holds_our_value(setting, record));
+
+  setting.u32CurrentValue = nvprefs::low_latency_prerender_limit;
+  setting.settingLocation = NVDRS_GLOBAL_PROFILE_LOCATION;
+  EXPECT_FALSE(nvprefs::holds_our_value(setting, record));
+}
+
+/**
+ * @brief Apply then restore: an absent value is replaced and later removed, unless the user changed it meanwhile.
+ */
+TEST(NvPrefsDriverSettingsTest, ApplyRestoreSequence) {
+  auto setting = prerender_limit_setting(NVDRS_DEFAULT_PROFILE_LOCATION, true);
+  setting.u32CurrentValue = PRERENDERLIMIT_APP_CONTROLLED;
+  ASSERT_FALSE(nvprefs::is_user_setting(setting));
+
+  nvprefs::undo_data_t undo;
+  undo.set_low_latency(nvprefs::low_latency_prerender_limit, std::nullopt);
+  const auto serialized = undo.write();
+  nvprefs::undo_data_t after_restart;
+  after_restart.read(std::vector<char> {serialized.begin(), serialized.end()});
+  const auto record = after_restart.get_low_latency();
+  ASSERT_TRUE(record.has_value());
+  EXPECT_FALSE(record->undo_value.has_value());
+
+  auto applied = prerender_limit_setting(NVDRS_CURRENT_PROFILE_LOCATION, false);
+  applied.u32CurrentValue = nvprefs::low_latency_prerender_limit;
+  EXPECT_TRUE(nvprefs::holds_our_value(applied, *record));
+
+  auto changed_by_user = applied;
+  changed_by_user.u32CurrentValue = 3;
+  EXPECT_FALSE(nvprefs::holds_our_value(changed_by_user, *record));
+}
+
+/**
  * @brief Low latency mode applies the documented "On" value.
  */
 TEST(NvPrefsDriverSettingsTest, LowLatencyUsesOnePreRenderedFrame) {

@@ -102,7 +102,7 @@ namespace {
       return false;
     }
 
-    if (!setting || setting->settingLocation != NVDRS_CURRENT_PROFILE_LOCATION || setting->u32CurrentValue != record.our_value) {
+    if (!setting || !nvprefs::holds_our_value(*setting, record)) {
       nvprefs::info_message(name + " has been changed from our value in base profile, not restoring");
       return true;
     }
@@ -196,6 +196,14 @@ namespace nvprefs {
       return false;
     }
 
+    bool restored = true;
+    if (const auto &limiter_data = undo_data.get_frame_limiter(); limiter_data && !restore_base_profile_frame_limiter(*limiter_data)) {
+      restored = false;
+    }
+    if (const auto &low_latency_data = undo_data.get_low_latency(); low_latency_data && !restore_base_profile_low_latency(*low_latency_data)) {
+      restored = false;
+    }
+
     if (const auto &swapchain_data = undo_data.get_opengl_swapchain(); swapchain_data) {
       NvAPI_Status status;
 
@@ -246,15 +254,7 @@ namespace nvprefs {
       }
     }
 
-    if (const auto &limiter_data = undo_data.get_frame_limiter(); limiter_data && !restore_base_profile_frame_limiter(*limiter_data)) {
-      return false;
-    }
-
-    if (const auto &low_latency_data = undo_data.get_low_latency(); low_latency_data && !restore_base_profile_low_latency(*low_latency_data)) {
-      return false;
-    }
-
-    return true;
+    return restored;
   }
 
   bool driver_settings_t::set_base_profile_frame_limiter(uint32_t value, std::optional<uint32_t> &previous_value) {
@@ -305,6 +305,10 @@ namespace nvprefs {
 
   bool is_user_setting(const NVDRS_SETTING &setting) {
     return setting.settingLocation == NVDRS_CURRENT_PROFILE_LOCATION && !setting.isCurrentPredefined;
+  }
+
+  bool holds_our_value(const NVDRS_SETTING &setting, const undo_data_t::data_t::opengl_swapchain_t &record) {
+    return setting.settingLocation == NVDRS_CURRENT_PROFILE_LOCATION && setting.u32CurrentValue == record.our_value;
   }
 
   bool driver_settings_t::check_and_modify_global_profile(std::optional<undo_data_t> &undo_data) {

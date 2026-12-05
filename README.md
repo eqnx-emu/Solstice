@@ -41,7 +41,9 @@ below, the [Sunshine documentation](https://docs.lizardbyte.dev/projects/sunshin
 ### 🖥️ Streaming
 
 * The NVIDIA driver frame rate limiter is capped to the stream's FPS while streaming, and restored afterwards.
-* Optionally, the NVIDIA driver's Low Latency Mode is set to On while streaming, and restored afterwards.
+* Optionally, the NVIDIA driver's Low Latency Mode is set to On while streaming, and restored afterwards. Solstice
+  recognizes its own change by the value (1 pre-rendered frame), so setting that same value by hand during a stream
+  is undone too.
 * Display modes are kept across display power-off, and transient display loss no longer ends the stream.
 
 ### 🖥️ Virtual display

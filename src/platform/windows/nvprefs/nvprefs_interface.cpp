@@ -82,7 +82,9 @@ namespace nvprefs {
       // Try to restore from the undo file
       info_message("Opened undo file from previous improper termination");
       if (auto undo_data = undo_file->read_undo_data()) {
-        if (pimpl->driver_settings.restore_global_profile_to_undo(*undo_data) && pimpl->driver_settings.save_settings()) {
+        // Save whatever was restored even if another setting failed
+        const bool restored = pimpl->driver_settings.restore_global_profile_to_undo(*undo_data);
+        if (pimpl->driver_settings.save_settings() && restored) {
           info_message("Restored global profile settings from undo file - deleting the file");
         } else {
           error_message("Failed to restore global profile settings from undo file, deleting the file anyway");
@@ -338,7 +340,8 @@ namespace nvprefs {
     }
 
     // Restore global profile settings with undo data
-    if (pimpl->driver_settings.restore_global_profile_to_undo(*pimpl->undo_data) && pimpl->driver_settings.save_settings()) {
+    const bool restored = pimpl->driver_settings.restore_global_profile_to_undo(*pimpl->undo_data);
+    if (pimpl->driver_settings.save_settings() && restored) {
       // Global profile settings sucessfully restored, can delete undo file
       if (!pimpl->undo_file->delete_file()) {
         error_message("Couldn't delete undo file");

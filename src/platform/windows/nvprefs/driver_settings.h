@@ -47,6 +47,17 @@ namespace nvprefs {
   bool is_user_setting(const NVDRS_SETTING &setting);
 
   /**
+   * @brief Check whether a base profile setting still holds the value Sunshine applied, so it may be restored.
+   * @details Ownership is inferred from the value alone: a user who sets the same value by hand while
+   * streaming gets it restored too.
+   *
+   * @param setting Setting read from the base profile.
+   * @param record Value applied by Sunshine and the value to restore.
+   * @return True when the setting is set in the base profile to the value Sunshine applied.
+   */
+  bool holds_our_value(const NVDRS_SETTING &setting, const undo_data_t::data_t::opengl_swapchain_t &record);
+
+  /**
    * @brief NVIDIA driver profile settings loaded for inspection or modification.
    */
   class driver_settings_t {
