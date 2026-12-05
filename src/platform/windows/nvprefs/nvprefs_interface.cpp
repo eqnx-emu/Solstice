@@ -20,6 +20,10 @@ namespace {
 
 namespace nvprefs {
 
+  bool should_delete_undo_file(bool readable, bool restored, bool saved) {
+    return !readable || (restored && saved);
+  }
+
   /**
    * @brief Private state owned by the NVIDIA preferences interface.
    */
@@ -81,16 +85,24 @@ namespace nvprefs {
     if (auto undo_file = undo_file_t::open_existing_file(pimpl->undo_file_path, access_denied)) {
       // Try to restore from the undo file
       info_message("Opened undo file from previous improper termination");
-      if (auto undo_data = undo_file->read_undo_data()) {
-        if (pimpl->driver_settings.restore_global_profile_to_undo(*undo_data) && pimpl->driver_settings.save_settings()) {
+      const auto undo_data = undo_file->read_undo_data();
+      bool restored = false;
+      bool saved = false;
+      if (undo_data) {
+        // Save whatever was restored even if another setting failed
+        restored = pimpl->driver_settings.restore_global_profile_to_undo(*undo_data);
+        saved = pimpl->driver_settings.save_settings();
+        if (restored && saved) {
           info_message("Restored global profile settings from undo file - deleting the file");
-        } else {
-          error_message("Failed to restore global profile settings from undo file, deleting the file anyway");
         }
       } else {
         error_message("Coulnd't read undo file, deleting the file anyway");
       }
 
+      if (!should_delete_undo_file(undo_data.has_value(), restored, saved)) {
+        error_message("Failed to restore global profile settings from undo file, keeping the file for the next start");
+        return false;
+      }
       if (!undo_file->delete_file()) {
         error_message("Couldn't delete undo file");
         return false;
@@ -261,6 +273,62 @@ namespace nvprefs {
     }
 
     pimpl->undo_data->clear_frame_limiter();
+    update_undo_file_after_restore();
+    return true;
+  }
+
+  bool nvprefs_interface::apply_low_latency() {
+    if (!pimpl->loaded) {
+      return false;
+    }
+    if (pimpl->undo_data && pimpl->undo_data->get_low_latency()) {
+      return true;
+    }
+
+    bool user_value = false;
+    if (!pimpl->driver_settings.set_base_profile_low_latency(user_value)) {
+      pimpl->driver_settings.load_settings();
+      return false;
+    }
+    if (user_value) {
+      return true;
+    }
+
+    if (!pimpl->undo_data) {
+      pimpl->undo_data = undo_data_t();
+    }
+    pimpl->undo_data->set_low_latency(low_latency_prerender_limit, std::nullopt);
+
+    if (!write_undo_file() || !pimpl->driver_settings.save_settings()) {
+      error_message("Couldn't apply low latency mode");
+      pimpl->undo_data->clear_low_latency();
+      pimpl->driver_settings.load_settings();
+      return false;
+    }
+
+    info_message("Applied low latency mode");
+    return true;
+  }
+
+  bool nvprefs_interface::restore_low_latency() {
+    if (!pimpl->undo_data || !pimpl->undo_data->get_low_latency()) {
+      return true;
+    }
+    if (!pimpl->loaded) {
+      return false;
+    }
+
+    if (!pimpl->driver_settings.restore_base_profile_low_latency(*pimpl->undo_data->get_low_latency()) || !pimpl->driver_settings.save_settings()) {
+      error_message("Couldn't restore low latency mode");
+      return false;
+    }
+
+    pimpl->undo_data->clear_low_latency();
+    update_undo_file_after_restore();
+    return true;
+  }
+
+  void nvprefs_interface::update_undo_file_after_restore() {
     if (pimpl->undo_data->empty()) {
       if (pimpl->undo_file && !pimpl->undo_file->delete_file()) {
         error_message("Couldn't delete undo file");
@@ -270,8 +338,6 @@ namespace nvprefs {
     } else if (pimpl->undo_file) {
       pimpl->undo_file->write_undo_data(*pimpl->undo_data);
     }
-
-    return true;
   }
 
   bool nvprefs_interface::owning_undo_file() const {
@@ -284,7 +350,8 @@ namespace nvprefs {
     }
 
     // Restore global profile settings with undo data
-    if (pimpl->driver_settings.restore_global_profile_to_undo(*pimpl->undo_data) && pimpl->driver_settings.save_settings()) {
+    const bool restored = pimpl->driver_settings.restore_global_profile_to_undo(*pimpl->undo_data);
+    if (pimpl->driver_settings.save_settings() && restored) {
       // Global profile settings sucessfully restored, can delete undo file
       if (!pimpl->undo_file->delete_file()) {
         error_message("Couldn't delete undo file");

@@ -2347,6 +2347,7 @@ namespace stream {
 #ifdef _WIN32
         if (nvprefs_instance.load()) {
           nvprefs_instance.restore_frame_limiter();
+          nvprefs_instance.restore_low_latency();
           nvprefs_instance.unload();
         }
 #endif
@@ -2407,6 +2408,10 @@ namespace stream {
         // Cap games to the stream frame rate so the GPU doesn't render frames that are never sent
         if (config::video.nv_frame_limiter && nvprefs_instance.load()) {
           nvprefs_instance.apply_frame_limiter(static_cast<uint32_t>(session.config.monitor.framerate));
+          nvprefs_instance.unload();
+        }
+        if (config::video.nv_low_latency && nvprefs_instance.load()) {
+          nvprefs_instance.apply_low_latency();
           nvprefs_instance.unload();
         }
 #endif

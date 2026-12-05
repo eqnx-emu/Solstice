@@ -373,6 +373,8 @@
     "nvenc_latency_over_power_desc": "Solstice requests maximum GPU clock speed while streaming to reduce encoding latency. Disabling it is not recommended since this can lead to significantly increased encoding latency.",
     "nvenc_frame_limiter": "Limit games to the stream frame rate",
     "nvenc_frame_limiter_desc": "While a client is streaming, set the NVIDIA driver's global frame rate limiter to the frame rate requested by the client, so the GPU doesn't render frames that are never sent. The previous limiter value is restored when the stream ends. Games with their own NVIDIA profile limit keep it.",
+    "nvenc_low_latency": "NVIDIA low latency (On)",
+    "nvenc_low_latency_desc": "While a client is streaming, set the NVIDIA driver's global \"Low Latency Mode\" to On (maximum pre-rendered frames 1) and restore it when the stream ends. If you already set this in the NVIDIA Control Panel, your setting is kept. Games with their own NVIDIA profile value keep it.",
     "nvenc_opengl_vulkan_on_dxgi": "Present OpenGL/Vulkan on top of DXGI",
     "nvenc_opengl_vulkan_on_dxgi_desc": "Solstice can't capture fullscreen OpenGL and Vulkan programs at full frame rate unless they present on top of DXGI. This is system-wide setting that is reverted on Solstice program exit.",
     "nvenc_preset": "Performance preset",

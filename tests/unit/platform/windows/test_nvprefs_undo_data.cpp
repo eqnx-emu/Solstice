@@ -140,4 +140,72 @@ TEST(NvPrefsUndoDataTest, MergeKeepsOriginalFrameLimiterUndoValue) {
   EXPECT_EQ(empty.get_frame_limiter()->undo_value, 60);
 }
 
+/**
+ * @brief The low latency record survives serialization next to the limiter record.
+ */
+TEST(NvPrefsUndoDataTest, LowLatencyRoundTripsThroughSerialization) {
+  for (const auto value : {std::optional<std::uint32_t> {}, std::optional<std::uint32_t> {0}, std::optional<std::uint32_t> {3}}) {
+    nvprefs::undo_data_t original;
+    original.set_low_latency(1, value);
+    original.set_frame_limiter(60, std::nullopt);
+    const auto serialized = original.write();
+    nvprefs::undo_data_t restored;
+    restored.read(std::vector<char> {serialized.begin(), serialized.end()});
+    const auto low_latency = restored.get_low_latency();
+    ASSERT_TRUE(low_latency.has_value());
+    EXPECT_EQ(low_latency->our_value, 1);
+    EXPECT_EQ(low_latency->undo_value, value);
+    EXPECT_TRUE(restored.get_frame_limiter().has_value());
+    EXPECT_FALSE(restored.get_opengl_swapchain().has_value());
+  }
+}
+
+/**
+ * @brief Undo files written before the low latency option existed still load.
+ */
+TEST(NvPrefsUndoDataTest, ReadsUndoFilesWithoutLowLatency) {
+  const std::string legacy = R"({"opengl_swapchain":null,"frame_limiter":{"our_value":60,"undo_value":null}})";
+  nvprefs::undo_data_t restored;
+  restored.read(std::vector<char> {legacy.begin(), legacy.end()});
+  EXPECT_TRUE(restored.get_frame_limiter().has_value());
+  EXPECT_FALSE(restored.get_low_latency().has_value());
+}
+
+/**
+ * @brief Clearing the low latency record leaves other records, and empty() accounts for it.
+ */
+TEST(NvPrefsUndoDataTest, ClearLowLatencyAndEmpty) {
+  nvprefs::undo_data_t data;
+  data.set_low_latency(1, std::nullopt);
+  EXPECT_FALSE(data.empty());
+  data.clear_low_latency();
+  EXPECT_FALSE(data.get_low_latency().has_value());
+  EXPECT_TRUE(data.empty());
+
+  data.set_frame_limiter(60, std::nullopt);
+  data.set_low_latency(1, std::nullopt);
+  data.clear_low_latency();
+  EXPECT_FALSE(data.empty());
+  EXPECT_TRUE(data.get_frame_limiter().has_value());
+}
+
+/**
+ * @brief Merging keeps the first recorded low latency restore value.
+ */
+TEST(NvPrefsUndoDataTest, MergeKeepsOriginalLowLatencyUndoValue) {
+  nvprefs::undo_data_t current;
+  current.set_low_latency(1, std::nullopt);
+
+  nvprefs::undo_data_t newer;
+  newer.set_low_latency(1, 1);
+  current.merge(newer);
+  ASSERT_TRUE(current.get_low_latency().has_value());
+  EXPECT_FALSE(current.get_low_latency()->undo_value.has_value());
+
+  nvprefs::undo_data_t empty;
+  empty.merge(newer);
+  ASSERT_TRUE(empty.get_low_latency().has_value());
+  EXPECT_EQ(empty.get_low_latency()->undo_value, 1);
+}
+
 #endif
