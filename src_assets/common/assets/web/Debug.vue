@@ -49,7 +49,7 @@
           </div>
           <div class="d-flex gap-2 flex-wrap">
             <RouterLink class="btn btn-outline-secondary" :to="{ query: {} }">{{ $t('debug.back') }}</RouterLink>
-            <a class="btn btn-accent" :href="`./api/debug/sessions/${id}/download`" :download="`${id}.jsonl`">{{ $t('debug.export') }}</a>
+            <a class="btn btn-accent" :href="`./api/debug/sessions/${encodeURIComponent(id)}/download`" :download="`${id}.jsonl`">{{ $t('debug.export') }}</a>
             <button class="btn btn-sx-danger" type="button" @click="remove">{{ $t('debug.delete') }}</button>
           </div>
         </div>

@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <fstream>
 #include <map>
+#include <set>
 #include <mutex>
 
 // local includes
@@ -31,8 +32,9 @@ namespace debug_sessions {
   namespace {
     using json = nlohmann::json;
 
-    std::mutex files_mutex;  // Session files and the active sessions.
+    std::mutex files_mutex;  // Session files, the active sessions and the deleted ones.
     std::map<std::string, std::chrono::steady_clock::time_point, std::less<>> active;
+    std::set<std::string, std::less<>> deleted;  // A console still streaming would bring them back.
 
     struct counters_t {
       std::atomic<std::uint64_t> captured;
@@ -59,7 +61,11 @@ namespace debug_sessions {
         return false;
       }
       const auto kind = value.find("k");
-      return kind != value.end() && kind->is_string() && *kind != "h";
+      const auto text_or_missing = [&value](const char *key) {
+        const auto field = value.find(key);
+        return field == value.end() || field->is_string();
+      };
+      return kind != value.end() && kind->is_string() && *kind != "h" && text_or_missing("ev") && text_or_missing("msg");
     }
 
     std::uintmax_t size_of(const fs::path &file) {
@@ -430,6 +436,9 @@ namespace debug_sessions {
 
   append_result_t receive(std::string_view session, std::string_view body, std::string_view client) {
     std::scoped_lock lock {files_mutex};
+    if (deleted.contains(session)) {
+      return {};
+    }
     const auto now = unix_ms();
     const auto result = append(directory(), session, body, client, now);
     // Lines kept on the console and sent later get no host samples.
@@ -451,6 +460,19 @@ namespace debug_sessions {
 
   void record_sent() {
     counters.sent.fetch_add(1, std::memory_order_relaxed);
+  }
+
+  bool remove(std::string_view session) {
+    std::scoped_lock lock {files_mutex};
+    std::error_code ec;
+    if (!fs::remove(session_file(directory(), session), ec)) {
+      return false;
+    }
+    if (const auto it = active.find(session); it != active.end()) {
+      active.erase(it);
+    }
+    deleted.emplace(session);
+    return true;
   }
 
   std::jthread start_recorder() {

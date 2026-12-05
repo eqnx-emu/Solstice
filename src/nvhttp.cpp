@@ -113,6 +113,33 @@ namespace nvhttp {
       };
     }
 
+    /**
+     * @brief Get the client certificate of the connection a request arrived on.
+     *
+     * @param request Request whose connection's certificate is wanted.
+     * @return The certificate as PEM, or empty when the connection is gone.
+     */
+    std::string peer_certificate(const std::shared_ptr<Request> &request) {
+      std::shared_ptr<Connection> connection;
+      {
+        std::lock_guard lock {connections_mutex};
+        if (auto it = connections_by_endpoint.find(request->remote_endpoint()); it != connections_by_endpoint.end()) {
+          connection = it->second.lock();
+        }
+      }
+      if (!connection) {
+        return {};
+      }
+      crypto::x509_t x509 {
+#if OPENSSL_VERSION_MAJOR >= 3
+        SSL_get1_peer_certificate(connection->socket->native_handle())
+#else
+        SSL_get_peer_certificate(connection->socket->native_handle())
+#endif
+      };
+      return x509 ? crypto::pem(x509) : std::string {};
+    }
+
     std::function<int(SSL *)> verify;  ///< Callback that validates a client's TLS certificate after handshake.
     std::function<void(std::shared_ptr<Response>, std::shared_ptr<Request>)> on_verify_failed;  ///< Handler used to return the pairing challenge when client verification fails.
 
@@ -1462,6 +1489,8 @@ namespace nvhttp {
     }
   }
 
+  std::pair<bool, std::string> get_client_status(const std::string_view cert_pem);
+
   /**
    * @brief Store the debug-mode samples posted by a client.
    * @details Only reachable by paired clients. The body holds JSON lines (at most 256 KB) appended to the session
@@ -1469,8 +1498,9 @@ namespace nvhttp {
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
+   * @param certificate Client certificate of the request's connection.
    */
-  void solstice_debug(resp_https_t response, req_https_t request) {
+  void solstice_debug(resp_https_t response, req_https_t request, const std::string &certificate) {
     print_req<SunshineHTTPS>(request);
 
     pt::ptree tree;
@@ -1493,9 +1523,9 @@ namespace nvhttp {
     }
 
     std::string client;
-    {
+    if (!certificate.empty()) {
       std::lock_guard lock {client_auth_mutex()};
-      client = last_verified_client_name;
+      client = get_client_status(certificate).second;
     }
     if (client.empty()) {
       client = get_arg(args, "uniqueid", "");
@@ -2128,7 +2158,9 @@ namespace nvhttp {
     https_server.resource["^/solstice/ping$"]["GET"] = solstice_ping;
     https_server.resource["^/solstice/steam-import$"]["GET"] = solstice_steam_import;
     https_server.resource["^/solstice/user-picture$"]["GET"] = solstice_user_picture;
-    https_server.resource["^/solstice/debug$"]["POST"] = solstice_debug;
+    https_server.resource["^/solstice/debug$"]["POST"] = [&https_server](auto resp, auto req) {
+      solstice_debug(resp, req, https_server.peer_certificate(req));
+    };
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
     };

@@ -77,6 +77,8 @@ TEST(DebugSessions, AcceptsOnlyClientJsonObjects) {
   EXPECT_FALSE(debug_sessions::valid_line(R"([1,2])"));
   EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1,"k":"s")"));
   EXPECT_FALSE(debug_sessions::valid_line("not json"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1,"k":"e","ev":3})"));
+  EXPECT_FALSE(debug_sessions::valid_line(R"({"t":1,"k":"e","ev":"error","msg":{}})"));
 }
 
 TEST_F(DebugSessionsTest, AppendsValidLinesAfterAClientHeader) {
@@ -149,6 +151,19 @@ TEST_F(DebugSessionsTest, ListsSessionsSentLateByTheirOwnStart) {
   EXPECT_EQ(sessions[0]["id"], "new");
   EXPECT_EQ(sessions[1]["id"], "old");
   EXPECT_EQ(sessions[1]["start"], 1000);
+}
+
+TEST_F(DebugSessionsTest, DeletedSessionsStayDeleted) {
+  const auto config_file = config::sunshine.config_file;
+  config::sunshine.config_file = (dir / "sunshine.conf").string();
+  const auto file = debug_sessions::directory() / "gone.jsonl";
+
+  debug_sessions::receive("gone", "{\"t\":1,\"k\":\"s\"}\n", "Switch");
+  EXPECT_TRUE(debug_sessions::remove("gone"));
+  EXPECT_EQ(debug_sessions::receive("gone", "{\"t\":2,\"k\":\"s\"}\n", "Switch").kept, 0u);
+  config::sunshine.config_file = config_file;
+
+  EXPECT_FALSE(fs::exists(file));
 }
 
 TEST_F(DebugSessionsTest, RecorderAddsHostSamplesToActiveSessions) {

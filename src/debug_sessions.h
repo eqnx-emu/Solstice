@@ -82,6 +82,14 @@ namespace debug_sessions {
   append_result_t receive(std::string_view session, std::string_view body, std::string_view client);
 
   /**
+   * @brief Delete a session file, and ignore what its console still sends until Solstice restarts.
+   *
+   * @param session Valid session id.
+   * @return True when the file was removed.
+   */
+  bool remove(std::string_view session);
+
+  /**
    * @brief Count one encoded frame for the host samples.
    * @details Called by the encoder: a few relaxed atomic additions, no lock.
    *

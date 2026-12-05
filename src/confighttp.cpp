@@ -1932,9 +1932,8 @@ namespace confighttp {
     if (file.empty()) {
       return;
     }
-    std::error_code ec;
     nlohmann::json output_tree;
-    output_tree["status"] = std::filesystem::remove(file, ec);
+    output_tree["status"] = debug_sessions::remove(file.stem().string());
     send_response(response, output_tree);
   }
 
