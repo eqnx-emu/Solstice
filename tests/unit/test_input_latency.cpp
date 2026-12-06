@@ -30,7 +30,7 @@ TEST(InputLatencyTest, ReportsFirstFramePresentedAfterMark) {
 
   const auto reports = tracker.take_reports();
   ASSERT_EQ(reports.size(), 1u);
-  EXPECT_EQ(reports[0].seq, 7u);
+  EXPECT_EQ(reports[0].mark, 7u);
   EXPECT_EQ(reports[0].frame_index, 42u);
   EXPECT_EQ(reports[0].host_wait_us, 5000u);
   EXPECT_EQ(reports[0].capture_to_send_us, 4000u);
@@ -49,7 +49,7 @@ TEST(InputLatencyTest, SkipsRepeatedFramesAndKeepsNewestMark) {
 
   const auto reports = tracker.take_reports();
   ASSERT_EQ(reports.size(), 1u);
-  EXPECT_EQ(reports[0].seq, 2u);
+  EXPECT_EQ(reports[0].mark, 2u);
   EXPECT_EQ(reports[0].frame_index, 11u);
   EXPECT_EQ(reports[0].host_wait_us, 2000u);
 }
@@ -68,7 +68,7 @@ TEST(InputLatencyTest, KeepsAtMostMaxReports) {
   }
   const auto reports = tracker.take_reports();
   ASSERT_EQ(reports.size(), input_latency::max_reports);
-  EXPECT_EQ(reports.front().seq, 3u);
-  EXPECT_EQ(reports.back().seq, input_latency::max_reports + 2);
+  EXPECT_EQ(reports.front().mark, 3u);
+  EXPECT_EQ(reports.back().mark, input_latency::max_reports + 2);
   EXPECT_EQ(reports.back().capture_to_send_us, 0u);
 }

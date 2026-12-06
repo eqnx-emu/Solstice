@@ -23,9 +23,9 @@ namespace input_latency {
     }
   }  // namespace
 
-  void tracker_t::mark(std::uint32_t seq, clock::time_point arrival) {
+  void tracker_t::mark(std::uint64_t mark, clock::time_point arrival) {
     std::scoped_lock lock {mutex};
-    pending = std::make_pair(seq, arrival);
+    pending = std::make_pair(mark, arrival);
   }
 
   void tracker_t::frame_sent(std::uint32_t frame_index, std::optional<clock::time_point> presented, clock::time_point sent) {

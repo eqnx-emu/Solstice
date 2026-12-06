@@ -205,17 +205,20 @@ namespace stream {
   };
 
   /**
-   * @brief Control payload that sets controller rumble motors.
-   */
-  /**
    * @brief Host's share of the delay of an input latency mark (Equinox extension).
    */
   struct control_latency_report_t {
     control_header_v2 header;  ///< Control message header preceding this payload.
 
-    input_latency::report_t report;  ///< Report, little-endian.
+    std::uint64_t mark;  ///< The mark as the client sent it.
+    std::uint32_t frame_index;  ///< Frame index as the client sees it in its decode unit.
+    std::uint32_t host_wait_us;  ///< From the mark's arrival to the game presenting the frame.
+    std::uint32_t capture_to_send_us;  ///< From the frame's present to its last packet sent.
   };
 
+  /**
+   * @brief Control payload that sets controller rumble motors.
+   */
   struct control_rumble_t {
     control_header_v2 header;  ///< Control message header preceding this payload.
 
@@ -1216,12 +1219,10 @@ namespace stream {
       control_latency_report_t plaintext {};
       plaintext.header.type = input_latency::report_type;
       plaintext.header.payloadLength = sizeof(control_latency_report_t) - sizeof(control_header_v2);
-      plaintext.report = {
-        util::endian::little(report.seq),
-        util::endian::little(report.frame_index),
-        util::endian::little(report.host_wait_us),
-        util::endian::little(report.capture_to_send_us),
-      };
+      plaintext.mark = util::endian::little(report.mark);
+      plaintext.frame_index = util::endian::little(report.frame_index);
+      plaintext.host_wait_us = util::endian::little(report.host_wait_us);
+      plaintext.capture_to_send_us = util::endian::little(report.capture_to_send_us);
 
       std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
         encrypted_payload;
@@ -1288,10 +1289,12 @@ namespace stream {
     });
 
     server->map(input_latency::mark_type, [](session_t *session, const std::string_view &payload) {
-      if (payload.size() < sizeof(std::uint32_t)) {
+      std::uint64_t mark;
+      if (payload.size() < sizeof(mark)) {
         return;
       }
-      session->control.latency.mark(util::endian::little(*(std::uint32_t *) payload.data()), std::chrono::steady_clock::now());
+      std::memcpy(&mark, payload.data(), sizeof(mark));
+      session->control.latency.mark(util::endian::little(mark), std::chrono::steady_clock::now());
     });
 
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
