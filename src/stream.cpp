@@ -32,6 +32,7 @@ extern "C" {
 #include "display_device.h"
 #include "globals.h"
 #include "input.h"
+#include "input_latency.h"
 #include "logging.h"
 #include "network.h"
 #include "platform/common.h"
@@ -201,6 +202,18 @@ namespace stream {
     control_header_v2 header;  ///< Control message header preceding this payload.
 
     std::uint32_t ec;  ///< Error code reported by the termination message.
+  };
+
+  /**
+   * @brief Host's share of the delay of an input latency mark (Equinox extension).
+   */
+  struct control_latency_report_t {
+    control_header_v2 header;  ///< Control message header preceding this payload.
+
+    std::uint64_t mark;  ///< The mark as the client sent it.
+    std::uint32_t frame_index;  ///< Frame index as the client sees it in its decode unit.
+    std::uint32_t host_wait_us;  ///< From the mark's arrival to the game presenting the frame.
+    std::uint32_t capture_to_send_us;  ///< From the frame's present to its last packet sent.
   };
 
   /**
@@ -568,6 +581,7 @@ namespace stream {
       std::uint32_t seq;  ///< Sequence number for the next encrypted control message.
 
       platf::feedback_queue_t feedback_queue;  ///< Queue of controller feedback awaiting control-channel delivery.
+      input_latency::tracker_t latency;  ///< Input latency marks waiting for a frame and reports awaiting delivery.
       safe::mail_raw_t::event_t<video::hdr_info_t> hdr_queue;  ///< Queue of HDR metadata awaiting control-channel delivery.
     } control;  ///< Runtime state for the encrypted GameStream control channel.
 
@@ -1196,6 +1210,32 @@ namespace stream {
   }
 
   /**
+   * @brief Send the input latency reports made since the last call.
+   *
+   * @param session Session with a connected control peer.
+   */
+  void send_latency_reports(session_t *session) {
+    for (const auto &report : session->control.latency.take_reports()) {
+      control_latency_report_t plaintext {};
+      plaintext.header.type = input_latency::report_type;
+      plaintext.header.payloadLength = sizeof(control_latency_report_t) - sizeof(control_header_v2);
+      plaintext.mark = util::endian::little(report.mark);
+      plaintext.frame_index = util::endian::little(report.frame_index);
+      plaintext.host_wait_us = util::endian::little(report.host_wait_us);
+      plaintext.capture_to_send_us = util::endian::little(report.capture_to_send_us);
+
+      std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
+        encrypted_payload;
+
+      auto payload = encode_control(session, util::view(plaintext), encrypted_payload);
+      if (session->broadcast_ref->control_server.send(payload, session->control.peer)) {
+        BOOST_LOG(debug) << "Couldn't send input latency report"sv;
+        return;
+      }
+    }
+  }
+
+  /**
    * @brief Run the broadcast control-channel worker thread.
    *
    * @param server RTSP server instance handling the request.
@@ -1246,6 +1286,15 @@ namespace stream {
         << "lastFrame [" << lastFrame << ']';
 
       session->video.invalidate_ref_frames_events->raise(std::make_pair(firstFrame, lastFrame));
+    });
+
+    server->map(input_latency::mark_type, [](session_t *session, const std::string_view &payload) {
+      std::uint64_t mark;
+      if (payload.size() < sizeof(mark)) {
+        return;
+      }
+      std::memcpy(&mark, payload.data(), sizeof(mark));
+      session->control.latency.mark(util::endian::little(mark), std::chrono::steady_clock::now());
     });
 
     server->map(packetTypes[IDX_INPUT_DATA], [&](session_t *session, const std::string_view &payload) {
@@ -1406,6 +1455,8 @@ namespace stream {
 
               send_hdr_mode(session, std::move(hdr_info));
             }
+
+            send_latency_reports(session);
           }
 
           ++pos;
@@ -1913,6 +1964,11 @@ namespace stream {
                                            ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
 
           frame_network_latency_logger.second_point_now_and_log();
+          session->control.latency.frame_sent(
+            (std::uint32_t) packet->frame_index(),
+            frame_is_dupe ? std::nullopt : packet->frame_timestamp,
+            std::chrono::steady_clock::now()
+          );
 
           BOOST_LOG(verbose) << "Sent Frame seq ["sv << packet->frame_index() << "] pts ["sv << timestamp
                              << "] shards ["sv << shards.size() << "/"sv << shards.percentage << "%]"sv
