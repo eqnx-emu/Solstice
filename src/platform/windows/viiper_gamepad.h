@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <utility>
 
@@ -15,6 +16,54 @@
 #include "src/platform/common.h"
 
 namespace platf::viiper {
+  /**
+   * @brief Outcome of the last attempt to create a Switch 2 Pro controller.
+   */
+  enum class attempt_e {
+    none,  ///< No attempt since Sunshine started.
+    created,  ///< The controller was created.
+    library_missing,  ///< libVIIPER.dll is not next to sunshine.exe.
+    library_invalid,  ///< libVIIPER.dll lacks the Switch 2 Pro exports.
+    server_failed,  ///< The USBIP server did not start.
+    bus_failed,  ///< The USB bus could not be created.
+    device_failed,  ///< The controller could not be attached, usually because usbip-win2 is missing.
+  };
+
+  /**
+   * @brief What the troubleshooting page shows about the Switch controller.
+   */
+  struct status_t {
+    bool library_present = false;  ///< libVIIPER.dll is next to sunshine.exe.
+    bool usbip_present = false;  ///< The usbip-win2 controller is installed and running.
+    attempt_e last_attempt = attempt_e::none;  ///< Outcome of the last attempt.
+    std::int64_t last_attempt_time = 0;  ///< Unix time of the last attempt, 0 when there was none.
+    std::string fallback;  ///< ViGEmBus type used after the last failure (`ds4` or `x360`), empty when none.
+  };
+
+  /**
+   * @brief Name of an attempt outcome, as the web UI receives it.
+   *
+   * @param attempt Attempt outcome.
+   * @return Lowercase identifier such as `library_missing`.
+   */
+  std::string_view attempt_name(attempt_e attempt);
+
+  /**
+   * @brief Check the prerequisites and report the last attempt.
+   *
+   * The usbip-win2 controller is found through its device interface, the way libVIIPER finds it.
+   *
+   * @return Current status.
+   */
+  status_t status();
+
+  /**
+   * @brief Remember the ViGEmBus controller type used after a failed attempt.
+   *
+   * @param type `ds4` or `x360`.
+   */
+  void record_fallback(std::string_view type);
+
   /**
    * @brief Report whether a gamepad allocation should use the VIIPER Switch 2 Pro backend.
    *

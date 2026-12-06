@@ -21,6 +21,10 @@ if(SUNSHINE_VIIPER_DLL)
         install(FILES "${_viiper_dir}/licenses.txt" DESTINATION "." RENAME "libVIIPER-licenses.txt"
                 COMPONENT application)
     endif()
+else()
+    # Installing such a package over a release removes the release's libVIIPER.dll.
+    message(WARNING "SUNSHINE_VIIPER_DLL is not set: this package has no libVIIPER.dll, so a Nintendo "
+                    "controller falls back to ViGEmBus. See .github/workflows/fork-windows.yml for the pinned download.")
 endif()
 
 # Bundle the SudoVDA virtual display driver (OFF by default, the fork workflow turns it ON). install.ps1 runs from sunshine-setup.ps1 (NSIS and WiX).

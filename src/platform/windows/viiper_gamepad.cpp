@@ -3,11 +3,17 @@
  * @brief Nintendo Switch 2 Pro Controller emulation through libVIIPER and USBIP.
  */
 // platform includes
+// cfgmgr32.h must be included after Windows.h
+// clang-format off
 #include <Windows.h>
+#include <cfgmgr32.h>
+// clang-format on
 
 // standard includes
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <format>
 #include <mutex>
 #include <numbers>
@@ -130,6 +136,57 @@ namespace platf::viiper {
       return static_cast<std::uint16_t>(std::clamp(amp * 65535.0F / RUMBLE_AMP_MAX, 0.0F, 65535.0F));
     }
 
+    /**
+     * @brief Device interface of the usbip-win2 controller, as libVIIPER looks it up.
+     */
+    constexpr GUID USBIP_WIN2_INTERFACE {0xB4030C06, 0xDC5F, 0x4FCC, {0x87, 0xEB, 0xE5, 0x51, 0x5A, 0x09, 0x35, 0xC0}};
+
+    std::mutex status_mutex;  ///< Guards `last_status`.
+    status_t last_status;  ///< Last attempt and fallback; the prerequisites are checked on each read.
+
+    /**
+     * @brief Path of a file next to sunshine.exe.
+     *
+     * @param name File name.
+     * @return Full path, empty when the module path is unavailable.
+     */
+    std::wstring next_to_exe(const wchar_t *name) {
+      std::wstring path(MAX_PATH, L'\0');
+      const auto len = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+      if (len == 0 || len >= path.size()) {
+        return {};
+      }
+      path.resize(len);
+      return path.substr(0, path.find_last_of(L"\\/") + 1) + name;
+    }
+
+    /**
+     * @brief Report whether the usbip-win2 controller interface is present.
+     *
+     * @return True when at least one enabled interface exists.
+     */
+    bool usbip_present() {
+      GUID guid = USBIP_WIN2_INTERFACE;
+      ULONG size = 0;
+      if (CM_Get_Device_Interface_List_SizeW(&size, &guid, nullptr, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) != CR_SUCCESS || size <= 1) {
+        return false;
+      }
+      std::wstring list(size, L'\0');
+      return CM_Get_Device_Interface_ListW(&guid, nullptr, list.data(), size, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) == CR_SUCCESS && list[0] != L'\0';
+    }
+
+    /**
+     * @brief Remember the outcome of an attempt.
+     *
+     * @param attempt Outcome.
+     */
+    void record_attempt(attempt_e attempt) {
+      std::scoped_lock lock {status_mutex};
+      last_status.last_attempt = attempt;
+      last_status.last_attempt_time = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      last_status.fallback.clear();
+    }
+
     void log_cb(int level, const char *message) {
       if (level >= 8) {
         BOOST_LOG(error) << "libVIIPER: "sv << message;
@@ -142,6 +199,44 @@ namespace platf::viiper {
       }
     }
   }  // namespace
+
+  std::string_view attempt_name(attempt_e attempt) {
+    switch (attempt) {
+      case attempt_e::created:
+        return "created"sv;
+      case attempt_e::library_missing:
+        return "library_missing"sv;
+      case attempt_e::library_invalid:
+        return "library_invalid"sv;
+      case attempt_e::server_failed:
+        return "server_failed"sv;
+      case attempt_e::bus_failed:
+        return "bus_failed"sv;
+      case attempt_e::device_failed:
+        return "device_failed"sv;
+      case attempt_e::none:
+      default:
+        return "none"sv;
+    }
+  }
+
+  status_t status() {
+    status_t result;
+    {
+      std::scoped_lock lock {status_mutex};
+      result = last_status;
+    }
+    std::error_code ec;
+    const auto library = next_to_exe(L"libVIIPER.dll");
+    result.library_present = !library.empty() && std::filesystem::is_regular_file(library, ec);
+    result.usbip_present = usbip_present();
+    return result;
+  }
+
+  void record_fallback(std::string_view type) {
+    std::scoped_lock lock {status_mutex};
+    last_status.fallback = type;
+  }
 
   bool should_emulate_ns2pro(std::string_view gamepad_driver, std::string_view configured_gamepad, std::uint8_t client_type) {
     return gamepad_driver == config::GAMEPAD_DRIVER_VIIPER && (configured_gamepad == "switch"sv || (configured_gamepad == "auto"sv && client_type == LI_CTYPE_NINTENDO));
@@ -231,23 +326,18 @@ namespace platf::viiper {
     handle_t server = 0;  ///< USBIP server handle.
     std::uint32_t bus = 0;  ///< USB bus ID.
     bool failed = false;  ///< Set after a failed initialization so it is not retried per controller.
+    attempt_e failure = attempt_e::none;  ///< Why initialization failed.
     std::mutex mutex;  ///< Guards `gamepads` against output callbacks from Go threads.
     std::array<gamepad_t, MAX_GAMEPADS> gamepads {};  ///< Controllers by global index.
 
     static inline impl *instance = nullptr;  ///< Target of libVIIPER output callbacks.
 
     bool load() {
-      std::wstring path(MAX_PATH, L'\0');
-      const auto len = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
-      if (len == 0 || len >= path.size()) {
-        return false;
-      }
-      path.resize(len);
-      path = path.substr(0, path.find_last_of(L"\\/") + 1) + L"libVIIPER.dll";
-
-      library = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+      const auto path = next_to_exe(L"libVIIPER.dll");
+      library = path.empty() ? nullptr : LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
       if (!library) {
-        BOOST_LOG(error) << "libVIIPER.dll was not found next to sunshine.exe; Switch controller emulation is unavailable"sv;
+        BOOST_LOG(error) << "libVIIPER.dll was not found next to sunshine.exe; Switch controller emulation is unavailable. Reinstall Solstice from its installer, which includes it"sv;
+        failure = attempt_e::library_missing;
         return false;
       }
 
@@ -257,6 +347,7 @@ namespace platf::viiper {
       };
       if (!resolve(new_server, "NewUSBServer") || !resolve(close_server, "CloseUSBServer") || !resolve(create_bus, "CreateUSBBus") || !resolve(create_device, "CreateNS2ProDevice") || !resolve(set_state, "SetNS2ProDeviceState") || !resolve(set_output_cb, "SetNS2ProOutputCallback") || !resolve(remove_device, "RemoveNS2ProDevice")) {
         BOOST_LOG(error) << "libVIIPER.dll is missing required Switch 2 Pro exports"sv;
+        failure = attempt_e::library_invalid;
         return false;
       }
       return true;
@@ -278,11 +369,13 @@ namespace platf::viiper {
       usb_server_config_t conf {.addr = "127.0.0.1:3241"};
       if (!new_server(&conf, &server, log_cb)) {
         BOOST_LOG(error) << "Couldn't start the libVIIPER USBIP server"sv;
+        failure = attempt_e::server_failed;
         server = 0;
         return false;
       }
       if (!create_bus(server, &bus)) {
         BOOST_LOG(error) << "Couldn't create a libVIIPER USB bus"sv;
+        failure = attempt_e::bus_failed;
         close_server(server);
         server = 0;
         return false;
@@ -343,6 +436,7 @@ namespace platf::viiper {
 
     std::scoped_lock lock {pimpl->mutex};
     if (!pimpl->ensure_server()) {
+      record_attempt(pimpl->failure);
       return -1;
     }
 
@@ -354,8 +448,9 @@ namespace platf::viiper {
     const auto serial = std::format("SUNSHINE-NS2PRO-{:02}", id.globalIndex);
     ns2pro_meta_t meta {.serial_number = serial.c_str(), .battery_level = 9, .charging = 0, .external_power = 1, .battery_volts = 0};
     if (!pimpl->create_device(pimpl->server, &gamepad.device, pimpl->bus, 1, 0, 0, &meta)) {
-      BOOST_LOG(error) << "Couldn't create a libVIIPER Switch 2 Pro Controller; is usbip-win2 installed?"sv;
+      BOOST_LOG(error) << "Couldn't create a libVIIPER Switch 2 Pro Controller; is usbip-win2 installed? Get it from https://github.com/vadimgrn/usbip-win2/releases"sv;
       gamepad.device = 0;
+      record_attempt(attempt_e::device_failed);
       return -1;
     }
 
@@ -375,6 +470,7 @@ namespace platf::viiper {
     gamepad.feedback_queue->raise(gamepad_feedback_msg_t::make_motion_event_state(gamepad.client_relative_index, LI_MOTION_TYPE_GYRO, 100));
 
     BOOST_LOG(info) << "Gamepad "sv << id.globalIndex << " will be Nintendo Switch 2 Pro controller (libVIIPER)"sv;
+    record_attempt(attempt_e::created);
     return 0;
   }
 
