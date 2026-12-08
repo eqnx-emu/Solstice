@@ -49,9 +49,15 @@ namespace pc_outbox {
       return dot == std::string_view::npos ? std::string {} : lower(name.substr(dot));
     }
 
+    // Empty when the path is not valid Unicode.
     std::string path_utf8(const fs::path &path) {
-      const auto text = path.u8string();
-      return std::string(text.begin(), text.end());
+      try {
+        const auto text = path.u8string();
+        std::string out(text.begin(), text.end());
+        return pc_saves::valid_utf8(out) ? out : std::string {};
+      } catch (const std::exception &) {
+        return {};
+      }
     }
 
     fs::path utf8_path(std::string_view text) {
@@ -81,6 +87,19 @@ namespace pc_outbox {
 #endif
       work();
       return true;
+    }
+
+    // `text` as valid UTF-8, invalid bytes replaced, cut to at most `max` bytes without splitting a character.
+    std::string short_text(std::string_view text, std::size_t max) {
+      auto out = pc_saves::valid_utf8(text) ? std::string(text) : json::parse(json(std::string(text)).dump(-1, ' ', false, json::error_handler_t::replace)).get<std::string>();
+      if (out.size() > max) {
+        auto end = max;
+        while (end > 0 && (static_cast<unsigned char>(out[end]) & 0xC0) == 0x80) {
+          --end;
+        }
+        out.resize(end);
+      }
+      return out;
     }
 
     std::string new_id() {
@@ -175,7 +194,7 @@ namespace pc_outbox {
       console_t console;
       console.slug = std::string(line.substr(0, tab1));
       console.name = std::string(line.substr(tab1 + 1, tab2 - tab1 - 1));
-      if (!pc_saves::valid_console(console.slug) || console.name.empty() || console.name.size() > 64) {
+      if (!pc_saves::valid_console(console.slug) || console.name.empty() || console.name.size() > 64 || !pc_saves::valid_utf8(console.name)) {
         continue;
       }
       auto exts = line.substr(tab2 + 1);
@@ -236,13 +255,13 @@ namespace pc_outbox {
     }
   }
 
-  bool queue_t::save_locked() {
+  bool queue_t::save_locked(const std::vector<item_t> &items_to_save, const consoles_list_t &consoles_to_save) {
     json items = json::array();
-    for (const auto &item : items_) {
+    for (const auto &item : items_to_save) {
       items.push_back(to_json(item));
     }
     json clients = json::object();
-    for (const auto &[client, consoles] : consoles_) {
+    for (const auto &[client, consoles] : consoles_to_save) {
       json list = json::array();
       for (const auto &console : consoles) {
         list.push_back({{"slug", console.slug}, {"name", console.name}, {"extensions", console.extensions}});
@@ -257,7 +276,8 @@ namespace pc_outbox {
       if (!out) {
         return false;
       }
-      out << json {{"items", items}, {"consoles", clients}}.dump(1);
+      // Texts are checked when they come in; a byte that slipped through never makes the dump throw.
+      out << json {{"items", items}, {"consoles", clients}}.dump(1, ' ', false, json::error_handler_t::replace);
       if (!out.flush()) {
         return false;
       }
@@ -274,6 +294,9 @@ namespace pc_outbox {
     item.client = client;
     item.file = path_utf8(file);
     item.name = path_utf8(file.filename());
+    if (item.file.empty() || item.name.empty()) {
+      return status_e::bad_request;
+    }
     auto status = status_e::ok;
     const bool ran = as_user([&] {
       std::error_code ec;
@@ -320,7 +343,7 @@ namespace pc_outbox {
     std::lock_guard lock {mutex_};
     load();
     items_.push_back(item);
-    if (!save_locked()) {
+    if (!save_locked(items_, consoles_)) {
       items_.pop_back();
       return status_e::io_error;
     }
@@ -405,49 +428,64 @@ namespace pc_outbox {
   status_e queue_t::finish(const std::string &client, const std::string &id, bool ok, const std::string &message) {
     std::lock_guard lock {mutex_};
     load();
-    const auto it = std::ranges::find_if(items_, [&](const item_t &i) {
+    auto items = items_;
+    const auto it = std::ranges::find_if(items, [&](const item_t &i) {
       return i.id == id && i.client == client;
     });
-    if (it == items_.end()) {
+    if (it == items.end()) {
       return status_e::not_found;
     }
     it->state = ok ? "done" : "failed";
-    it->message = ok ? std::string {} : message.substr(0, 200);
+    it->message = ok ? std::string {} : short_text(message, max_message);
     // Keeps the newest finished items of the client, for the web UI.
     std::size_t finished = 0;
-    for (auto i = items_.size(); i-- > 0;) {
-      if (items_[i].client == client && items_[i].state != "queued" && ++finished > max_finished) {
-        items_.erase(items_.begin() + static_cast<std::ptrdiff_t>(i));
+    for (auto i = items.size(); i-- > 0;) {
+      if (items[i].client == client && items[i].state != "queued" && ++finished > max_finished) {
+        items.erase(items.begin() + static_cast<std::ptrdiff_t>(i));
       }
     }
-    return save_locked() ? status_e::ok : status_e::io_error;
+    if (!save_locked(items, consoles_)) {
+      return status_e::io_error;
+    }
+    items_ = std::move(items);
+    return status_e::ok;
   }
 
   status_e queue_t::remove(const std::string &id) {
     std::lock_guard lock {mutex_};
     load();
-    const auto it = std::ranges::find_if(items_, [&](const item_t &i) {
+    auto items = items_;
+    const auto it = std::ranges::find_if(items, [&](const item_t &i) {
       return i.id == id;
     });
-    if (it == items_.end()) {
+    if (it == items.end()) {
       return status_e::not_found;
     }
-    items_.erase(it);
-    return save_locked() ? status_e::ok : status_e::io_error;
+    items.erase(it);
+    if (!save_locked(items, consoles_)) {
+      return status_e::io_error;
+    }
+    items_ = std::move(items);
+    return status_e::ok;
   }
 
-  void queue_t::set_consoles(const std::string &client, std::vector<console_t> consoles) {
+  bool queue_t::set_consoles(const std::string &client, std::vector<console_t> consoles) {
     std::lock_guard lock {mutex_};
     load();
-    const auto it = std::ranges::find_if(consoles_, [&](const auto &entry) {
+    auto list = consoles_;
+    const auto it = std::ranges::find_if(list, [&](const auto &entry) {
       return entry.first == client;
     });
-    if (it != consoles_.end()) {
+    if (it != list.end()) {
       it->second = std::move(consoles);
     } else {
-      consoles_.emplace_back(client, std::move(consoles));
+      list.emplace_back(client, std::move(consoles));
     }
-    save_locked();
+    if (!save_locked(items_, list)) {
+      return false;
+    }
+    consoles_ = std::move(list);
+    return true;
   }
 
   std::vector<console_t> queue_t::consoles(const std::string &client) {
@@ -465,37 +503,37 @@ namespace pc_outbox {
     }
     std::lock_guard lock {mutex_};
     load();
+    auto items = items_;
+    auto list = consoles_;
     const auto kept_under = [&](const std::string &client) {
-      return std::ranges::find_if(consoles_, [&](const auto &entry) {
+      return std::ranges::find_if(list, [&](const auto &entry) {
         return entry.first == client;
       });
     };
-    const bool has_items = std::ranges::any_of(items_, [&](const item_t &item) {
-      return item.client == from;
-    });
-    if (!has_items && kept_under(from) == consoles_.end()) {
-      return true;
-    }
-    const auto items = items_;
-    const auto consoles = consoles_;
-    for (auto &item : items_) {
+    bool moved = false;
+    for (auto &item : items) {
       if (item.client == from) {
         item.client = to;
+        moved = true;
       }
     }
-    if (const auto old = kept_under(from); old != consoles_.end()) {
+    if (const auto old = kept_under(from); old != list.end()) {
+      moved = true;
       // The consoles the client gave under its new key are newer.
-      if (kept_under(to) == consoles_.end()) {
+      if (kept_under(to) == list.end()) {
         old->first = to;
       } else {
-        consoles_.erase(old);
+        list.erase(old);
       }
     }
-    if (!save_locked()) {
-      items_ = items;
-      consoles_ = consoles;
+    if (!moved) {
+      return true;
+    }
+    if (!save_locked(items, list)) {
       return false;
     }
+    items_ = std::move(items);
+    consoles_ = std::move(list);
     return true;
   }
 

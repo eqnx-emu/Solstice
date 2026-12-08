@@ -26,6 +26,7 @@ namespace pc_outbox {
   constexpr std::size_t max_chunk = 4 * 1024 * 1024;  ///< Largest body of one read, in bytes.
   constexpr std::size_t max_consoles_body = 64 * 1024;  ///< Largest console list a client sends, in bytes.
   constexpr std::size_t max_finished = 50;  ///< Finished items kept per client, for the web UI.
+  constexpr std::size_t max_message = 200;  ///< Longest message kept of a failed item, in bytes of UTF-8.
 
   /**
    * @brief Outcome of a queue operation, mapped to an HTTP status by the caller.
@@ -63,7 +64,7 @@ namespace pc_outbox {
     std::string console;  ///< Console slug; `switch` for a package.
     std::string sha256;  ///< ROMs only, lowercase hex.
     std::string state = "queued";  ///< `queued`, `done` or `failed`.
-    std::string message;  ///< What the client said when it failed.
+    std::string message;  ///< What the client said when it failed: valid UTF-8, at most max_message bytes.
     std::int64_t added = 0;  ///< Unix seconds.
   };
 
@@ -86,7 +87,7 @@ namespace pc_outbox {
 
   /**
    * @brief Parse the console list a client sends: one console per line, `slug<TAB>name<TAB>.ext1,.ext2`.
-   * @details Lines that are not valid are skipped.
+   * @details Lines that are not valid are skipped, as is a name that is not UTF-8.
    */
   std::vector<console_t> parse_consoles(std::string_view body);
 
@@ -125,18 +126,23 @@ namespace pc_outbox {
 
     /**
      * @brief The client says how an item ended.
+     * @details A message that is not UTF-8 has its bad bytes replaced; it is cut to max_message bytes, between two
+     * characters. When the queue can't be saved, the item stays as it was.
      */
     status_e finish(const std::string &client, const std::string &id, bool ok, const std::string &message);
 
     /**
      * @brief Take an item out of the queue, whatever its state.
+     * @details When the queue can't be saved, the item stays.
      */
     status_e remove(const std::string &id);
 
     /**
      * @brief Remember the consoles a client has.
+     *
+     * @return False when the queue can't be saved; the consoles known before stay then.
      */
-    void set_consoles(const std::string &client, std::vector<console_t> consoles);
+    bool set_consoles(const std::string &client, std::vector<console_t> consoles);
 
     /**
      * @brief The consoles a client said it has; empty before it said.
@@ -154,13 +160,19 @@ namespace pc_outbox {
     bool rekey(const std::string &from, const std::string &to);
 
   private:
+    using consoles_list_t = std::vector<std::pair<std::string, std::vector<console_t>>>;
+
     void load();
-    bool save_locked();
+    /**
+     * Writes these items and consoles; the caller keeps them in memory only once they are saved, so a failed write
+     * changes nothing.
+     */
+    bool save_locked(const std::vector<item_t> &items_to_save, const consoles_list_t &consoles_to_save);
 
     std::filesystem::path file_;
     std::mutex mutex_;
     std::vector<item_t> items_;
-    std::vector<std::pair<std::string, std::vector<console_t>>> consoles_;
+    consoles_list_t consoles_;
     bool loaded_ = false;
   };
 

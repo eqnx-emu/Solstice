@@ -2318,8 +2318,8 @@ namespace nvhttp {
         outbox_reply(response, pc_outbox::status_e::bad_request);
         return;
       }
-      queue.set_consoles(client.id, pc_outbox::parse_consoles(body));
-      outbox_reply(response, pc_outbox::status_e::ok);
+      const bool saved = queue.set_consoles(client.id, pc_outbox::parse_consoles(body));
+      outbox_reply(response, saved ? pc_outbox::status_e::ok : pc_outbox::status_e::io_error);
     } else {
       not_found<SunshineHTTPS>(response, request);
     }

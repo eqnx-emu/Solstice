@@ -291,3 +291,58 @@ TEST_F(PcOutboxTest, DevicePathsAndSharesAreRefused) {
   EXPECT_TRUE(queue.all().empty());
   EXPECT_EQ(queue.add("fp-a", file, "gba", item), pc_outbox::status_e::ok);
 }
+
+TEST_F(PcOutboxTest, MessageCutBetweenCharacters) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t first;
+  pc_outbox::item_t second;
+  const auto file = write("g.gba", "x");
+  ASSERT_EQ(queue.add("fp-a", file, "gba", first), pc_outbox::status_e::ok);
+  ASSERT_EQ(queue.add("fp-a", file, "gba", second), pc_outbox::status_e::ok);
+
+  // 199 bytes, then a 2-byte character that would end past byte 200.
+  ASSERT_EQ(queue.finish("fp-a", first.id, false, std::string(199, 'a') + "\xc3\xa9" + "tail"), pc_outbox::status_e::ok);
+  // Not UTF-8: the bad byte is replaced.
+  ASSERT_EQ(queue.finish("fp-a", second.id, false, "No \xff space"), pc_outbox::status_e::ok);
+  for (const auto &item : queue.all()) {
+    if (item.id == first.id) {
+      EXPECT_EQ(item.message, std::string(199, 'a'));
+    } else {
+      EXPECT_EQ(item.message, "No \xef\xbf\xbd space");
+    }
+    EXPECT_LE(item.message.size(), pc_outbox::max_message);
+  }
+}
+
+TEST_F(PcOutboxTest, ConsoleNamesMustBeUtf8) {
+  const auto list = pc_outbox::parse_consoles("snes\tSuper \xff\t.sfc\ngba\tGame Boy \xc3\xa9\t.gba\n");
+  ASSERT_EQ(list.size(), 1u);
+  EXPECT_EQ(list[0].slug, "gba");
+}
+
+TEST_F(PcOutboxTest, FailedWriteLeavesTheQueueUnchanged) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  queue.set_consoles("fp-a", consoles());
+  pc_outbox::item_t item;
+  ASSERT_EQ(queue.add("fp-a", write("g.gba", "x"), "", item), pc_outbox::status_e::ok);
+
+  // The temporary file of the next write can't be created.
+  fs::create_directories(dir / "outbox.json.tmp");
+  EXPECT_EQ(queue.finish("fp-a", item.id, true, ""), pc_outbox::status_e::io_error);
+  EXPECT_EQ(queue.pending("fp-a").size(), 1u);
+  EXPECT_EQ(queue.remove(item.id), pc_outbox::status_e::io_error);
+  EXPECT_EQ(queue.all().size(), 1u);
+  EXPECT_FALSE(queue.set_consoles("fp-a", {}));
+  EXPECT_EQ(queue.consoles("fp-a").size(), 2u);
+  EXPECT_FALSE(queue.rekey("fp-a", "fp-b"));
+  EXPECT_EQ(queue.pending("fp-a").size(), 1u);
+  EXPECT_TRUE(queue.pending("fp-b").empty());
+  pc_outbox::item_t other;
+  EXPECT_EQ(queue.add("fp-a", write("h.gba", "y"), "", other), pc_outbox::status_e::io_error);
+  EXPECT_EQ(queue.all().size(), 1u);
+
+  // Once the disk takes writes again, the item still finishes.
+  fs::remove_all(dir / "outbox.json.tmp");
+  EXPECT_EQ(queue.finish("fp-a", item.id, true, ""), pc_outbox::status_e::ok);
+  EXPECT_TRUE(queue.pending("fp-a").empty());
+}
