@@ -261,9 +261,38 @@ TEST_F(PcSavesTest, VersionsCarryTheirSha256) {
   std::uint64_t total = 0;
   ASSERT_EQ(store.read(switch_a, "saves", "snes", name, versions[0].id, 0, data, total), pc_saves::status_e::ok);
   EXPECT_EQ(data, "abc");
+  // One an older build kept with the name in its id still reads.
+  EXPECT_EQ(versions[1].id, "20000101-000000-00000000-" + name);
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", name, versions[1].id, 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data, "hello");
   // A version of a 200-byte name has a longer name than a path component may have: it is still a valid id.
   EXPECT_EQ(store.read(switch_a, "saves", "snes", name, "20260101-000000-00000000-" + std::string(200, 'n'), 0, data, total), pc_saves::status_e::not_found);
   EXPECT_EQ(store.read(switch_a, "saves", "snes", name, "a/b", 0, data, total), pc_saves::status_e::bad_request);
+}
+
+// Windows paths stop at 260 characters: a version must not repeat a long name under a long base.
+TEST_F(PcSavesTest, LongNameUnderALongBaseStillKeepsVersions) {
+  pc_saves::store_t store(dir);
+  // The save's own path is 215 characters, its version folder 225: a version named
+  // "<stamp>-<sha8>.srm" fits in 260, one that repeats a name of 40 or more does not.
+  const std::size_t want = 215;
+  const auto fixed = (store.client_dir(switch_a) / "saves" / "snes").string().size() + 1;
+  ASSERT_LE(fixed + 40 + 4, want) << "temp folder too long for this test";
+  const std::string name = std::string(want - fixed - 4, 'n') + ".srm";
+  ASSERT_LE(name.size(), pc_saves::max_component);
+  ASSERT_EQ((store.client_dir(switch_a) / "saves" / "snes" / name).string().size(), want);
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, name, "abc", sha_abc, changed), pc_saves::status_e::ok);
+  ASSERT_EQ(send(store, switch_a, name, "hello", sha_hello, changed), pc_saves::status_e::ok);
+  EXPECT_TRUE(changed);
+  std::vector<pc_saves::version_t> versions;
+  ASSERT_EQ(store.versions(switch_a, "saves", "snes", name, versions), pc_saves::status_e::ok);
+  ASSERT_EQ(versions.size(), 1u);
+  EXPECT_EQ(versions[0].sha256, sha_abc);
+  std::string data;
+  std::uint64_t total = 0;
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", name, versions[0].id, 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data, "abc");
 }
 
 TEST_F(PcSavesTest, OldIncomingFilesAreDropped) {
@@ -328,7 +357,10 @@ TEST_F(PcSavesTest, SwitchAlwaysWinsAndOldOnesBecomeVersions) {
   ASSERT_EQ(store.versions(switch_a, "saves", "snes", "game.srm", versions), pc_saves::status_e::ok);
   ASSERT_EQ(versions.size(), 1u);
   EXPECT_EQ(versions[0].size, 6u);
-  EXPECT_TRUE(versions[0].id.ends_with("-game.srm"));
+  // Stamp and digest, with the extension only: the folder already holds the name.
+  EXPECT_TRUE(versions[0].id.ends_with(".srm"));
+  EXPECT_EQ(versions[0].id.find("game"), std::string::npos);
+  EXPECT_EQ(versions[0].id.size(), "20260101-000000-00000000.srm"s.size());
 
   std::string data;
   std::uint64_t total = 0;

@@ -184,6 +184,20 @@ namespace pc_saves {
       return files;
     }
 
+    // The extension a version keeps (".srm"), or none when it is long or odd.
+    std::string version_extension(const fs::path &file) {
+      const auto ext = path_utf8(file.extension());
+      if (ext.size() < 2 || ext.size() > 16) {
+        return {};
+      }
+      for (const char c : ext.substr(1)) {
+        if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+          return {};
+        }
+      }
+      return ext;
+    }
+
     std::string utc_stamp() {
       const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
       return std::format("{:%Y%m%d-%H%M%S}", now);
@@ -539,13 +553,16 @@ namespace pc_saves {
     } else {
       fs::create_directories(current.parent_path(), ec);
       if (exists) {
-        // The previous file becomes a version: date, start of its digest and its name.
+        // The previous file becomes a version: date and start of its digest, plus its extension. Its folder
+        // already holds the name, and Windows paths stop at 260 characters (MAX_PATH): the name is not repeated.
+        // Versions an older build kept as "<stamp>-<sha8>-<name>" sort, list and read the same.
         const auto vdir = dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
         fs::create_directories(vdir, ec);
-        const auto name = path_utf8(current.filename());
-        auto target = vdir / utf8_path(std::format("{}-{}-{}", utc_stamp(), old_sha.substr(0, 8), name));
+        const auto ext = version_extension(current);
+        const auto stamp = utc_stamp();
+        auto target = vdir / utf8_path(std::format("{}-{}{}", stamp, old_sha.substr(0, 8), ext));
         for (int n = 2; fs::exists(target, ec); ++n) {
-          target = vdir / utf8_path(std::format("{}-{}-{}-{}", utc_stamp(), old_sha.substr(0, 8), n, name));
+          target = vdir / utf8_path(std::format("{}-{}-{}{}", stamp, old_sha.substr(0, 8), n, ext));
         }
         fs::rename(current, target, ec);
         if (ec) {
