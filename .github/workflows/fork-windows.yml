@@ -15,6 +15,11 @@ on:
     branches:
       - master
   workflow_dispatch:
+    inputs:
+      extra_cmake_args:
+        description: 'Extra CMake arguments, for build-time comparisons (for example -DSUNSHINE_USE_PRECOMPILED_HEADERS=OFF)'
+        required: false
+        default: ''
 
 concurrency:
   group: "${{ github.workflow }}-${{ github.ref }}"
@@ -107,8 +112,9 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       # Pull requests read the master cache and keep their own; master pushes refresh the shared one.
+      # Manual runs only read it, so a comparison run with other flags never replaces it.
       - name: Restore compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .ccache
           key: ccache-windows-amd64-${{ github.sha }}
@@ -159,29 +165,35 @@ jobs:
       - name: Build
         id: build
         env:
+          EXTRA_CMAKE_ARGS: ${{ inputs.extra_cmake_args }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           MSYS2_PATH_TYPE: inherit
         run: |
           set -euo pipefail
           ccache --zero-stats
-          launcher="$(cygpath -m "$(command -v ccache)")"
           cmake \
             -B build \
             -G Ninja \
             -S . \
             -DBUILD_DOCS=OFF \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_C_COMPILER_LAUNCHER="${launcher}" \
-            -DCMAKE_CXX_COMPILER_LAUNCHER="${launcher}" \
             -DSUNSHINE_ASSETS_DIR=assets \
             -DSUNSHINE_PUBLISHER_NAME="${GITHUB_REPOSITORY_OWNER}" \
             -DSUNSHINE_PUBLISHER_WEBSITE="https://github.com/${GITHUB_REPOSITORY}" \
             -DSUNSHINE_PUBLISHER_ISSUE_URL="https://github.com/${GITHUB_REPOSITORY}/issues" \
             -DSUNSHINE_VIIPER_DLL="${VIIPER_DLL}" \
-            -DSUNSHINE_BUNDLE_SUDOVDA=ON
+            -DSUNSHINE_BUNDLE_SUDOVDA=ON \
+            ${EXTRA_CMAKE_ARGS}
           ninja -C build
           ccache --show-stats
+
+      - name: Save compiler cache
+        if: ${{ success() && github.event_name != 'workflow_dispatch' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-windows-amd64-${{ github.sha }}
 
       # Both suites run even when the other fails, so one check run reports every broken test.
       - name: Test host
