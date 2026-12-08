@@ -1497,6 +1497,9 @@ namespace confighttp {
   /**
    * @brief Get every file queued for the paired clients.
    * @details `client` of an item is the uuid of its paired client; empty once the client is no longer paired.
+   * `state` is `preparing` while a ROM is hashed (the Switch doesn't see it yet), then `queued`, `done` or
+   * `failed`. A file changed on this PC after it was queued is refused by the Switch for good (HTTP 412 for that
+   * id): the item fails and the file has to be queued again.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
@@ -1553,7 +1556,9 @@ namespace confighttp {
    *   "console": "snes"
    * }
    * @endcode
-   * `console` may be empty: it is told by the extension, or the request fails with `ambiguous`.
+   * `console` may be empty: it is told by the extension, or the request fails with `ambiguous`. The answer comes
+   * before a ROM is hashed: the item is `preparing` until then. The path must be absolute, on this PC's own disks,
+   * readable by the user signed in to this PC, and its file name at most 200 bytes.
    *
    * @api_examples{/api/send/queue|:| POST|:| {"uuid":"<uuid>","path":"C:\\Games\\Game.sfc","console":""}}
    */

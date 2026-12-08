@@ -782,6 +782,7 @@
     "no_devices": "No paired device. Pair a Switch first.",
     "package": "Switch package: it is installed on the Switch.",
     "queue": "Queue",
+    "queue_desc": "A file changed on this PC after it was queued fails for good: queue it again.",
     "queue_empty": "Nothing queued.",
     "send": "Send",
     "sending": "Queuing...",
@@ -789,6 +790,7 @@
     "state": "State",
     "state_done": "Received",
     "state_failed": "Failed",
+    "state_preparing": "Preparing",
     "state_queued": "Waiting for the Switch",
     "title": "Send to Switch",
     "up": "Up"

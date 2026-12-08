@@ -87,11 +87,43 @@ TEST_F(PcOutboxTest, AddRomGuessesAndHashes) {
   ASSERT_EQ(queue.add("uuid-a", write("Zelda.sfc", "abc"), "", item), pc_outbox::status_e::ok);
   EXPECT_EQ(item.kind, "rom");
   EXPECT_EQ(item.console, "snes");
-  EXPECT_EQ(item.sha256, sha_abc);
   EXPECT_EQ(item.size, 3u);
   EXPECT_EQ(item.name, "Zelda.sfc");
   EXPECT_EQ(item.id.size(), 16u);
-  EXPECT_EQ(item.state, "queued");
+  // Hashed on its own thread.
+  EXPECT_EQ(item.state, "preparing");
+  EXPECT_TRUE(item.sha256.empty());
+  queue.wait_prepared();
+  const auto all = queue.all();
+  ASSERT_EQ(all.size(), 1u);
+  EXPECT_EQ(all[0].state, "queued");
+  EXPECT_EQ(all[0].sha256, sha_abc);
+  EXPECT_EQ(queue.pending("uuid-a").size(), 1u);
+}
+
+TEST_F(PcOutboxTest, PreparingItemsAreNotSent) {
+  // What a run stopped while hashing left behind.
+  {
+    std::ofstream out(dir / "outbox.json", std::ios::binary);
+    out << R"({"items":[{"id":"0123456789abcdef","client":"fp-a","file":"x","name":"g.gba","state":"preparing"}],"consoles":{}})";
+  }
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  EXPECT_TRUE(queue.pending("fp-a").empty());
+  const auto all = queue.all();
+  ASSERT_EQ(all.size(), 1u);
+  EXPECT_EQ(all[0].state, "failed");
+  EXPECT_FALSE(all[0].message.empty());
+  std::string out;
+  std::uint64_t total = 0;
+  EXPECT_EQ(queue.read("fp-a", "0123456789abcdef", 0, 1, out, total), pc_outbox::status_e::not_found);
+}
+
+TEST_F(PcOutboxTest, NamesOfAtMost200Bytes) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t item;
+  // Checked before the disk: a path this long may not even open on Windows.
+  EXPECT_EQ(queue.add("fp-a", dir / "pc" / (std::string(197, 'n') + ".nsp"), "", item), pc_outbox::status_e::bad_request);
+  EXPECT_EQ(queue.add("fp-a", dir / "pc" / (std::string(196, 'n') + ".nsp"), "", item), pc_outbox::status_e::not_found);
 }
 
 TEST_F(PcOutboxTest, AddAmbiguousNeedsConsole) {
@@ -120,6 +152,7 @@ TEST_F(PcOutboxTest, ReadInChunks) {
   pc_outbox::queue_t queue(dir / "outbox.json");
   pc_outbox::item_t item;
   ASSERT_EQ(queue.add("uuid-a", write("g.gba", "0123456789"), "gba", item), pc_outbox::status_e::ok);
+  queue.wait_prepared();
 
   std::string out;
   std::uint64_t total = 0;
@@ -141,6 +174,7 @@ TEST_F(PcOutboxTest, ChangedFileIsRefused) {
   pc_outbox::item_t item;
   const auto file = write("g.gba", "0123456789");
   ASSERT_EQ(queue.add("uuid-a", file, "gba", item), pc_outbox::status_e::ok);
+  queue.wait_prepared();
 
   std::string out;
   std::uint64_t total = 0;
@@ -164,6 +198,7 @@ TEST_F(PcOutboxTest, FinishAndPersist) {
     queue.set_consoles("uuid-a", consoles());
     ASSERT_EQ(queue.add("uuid-a", write("a.sfc", "a"), "", first), pc_outbox::status_e::ok);
     ASSERT_EQ(queue.add("uuid-a", write("b.gba", "b"), "", second), pc_outbox::status_e::ok);
+    queue.wait_prepared();
     EXPECT_EQ(queue.pending("uuid-a").size(), 2u);
     EXPECT_TRUE(queue.pending("uuid-b").empty());
     ASSERT_EQ(queue.finish("uuid-a", first.id, false, "No space"), pc_outbox::status_e::ok);
@@ -202,6 +237,7 @@ TEST_F(PcOutboxTest, KeepsNewestFinished) {
   }
   pc_outbox::item_t other;
   ASSERT_EQ(queue.add("uuid-b", file, "gba", other), pc_outbox::status_e::ok);
+  queue.wait_prepared();
   ASSERT_EQ(queue.finish("uuid-b", other.id, true, ""), pc_outbox::status_e::ok);
   for (const auto &id : ids) {
     ASSERT_EQ(queue.finish("uuid-a", id, true, ""), pc_outbox::status_e::ok);
@@ -224,6 +260,7 @@ TEST_F(PcOutboxTest, QueueKeptUnderTheUuidMovesToTheFingerprint) {
     pc_outbox::queue_t queue(dir / "outbox.json");
     queue.set_consoles("uuid-a", consoles());
     ASSERT_EQ(queue.add("uuid-a", write("g.gba", "x"), "", item), pc_outbox::status_e::ok);
+    queue.wait_prepared();
   }
   pc_outbox::queue_t queue(dir / "outbox.json");
   ASSERT_TRUE(queue.rekey("uuid-a", "fp-a"));
@@ -299,6 +336,7 @@ TEST_F(PcOutboxTest, MessageCutBetweenCharacters) {
   const auto file = write("g.gba", "x");
   ASSERT_EQ(queue.add("fp-a", file, "gba", first), pc_outbox::status_e::ok);
   ASSERT_EQ(queue.add("fp-a", file, "gba", second), pc_outbox::status_e::ok);
+  queue.wait_prepared();
 
   // 199 bytes, then a 2-byte character that would end past byte 200.
   ASSERT_EQ(queue.finish("fp-a", first.id, false, std::string(199, 'a') + "\xc3\xa9" + "tail"), pc_outbox::status_e::ok);
@@ -325,6 +363,7 @@ TEST_F(PcOutboxTest, FailedWriteLeavesTheQueueUnchanged) {
   queue.set_consoles("fp-a", consoles());
   pc_outbox::item_t item;
   ASSERT_EQ(queue.add("fp-a", write("g.gba", "x"), "", item), pc_outbox::status_e::ok);
+  queue.wait_prepared();
 
   // The temporary file of the next write can't be created.
   fs::create_directories(dir / "outbox.json.tmp");

@@ -2268,9 +2268,10 @@ namespace nvhttp {
    * @details Same rules as the save backups: the client is found by its certificate and only sees its own items,
    * kept under the certificate's fingerprint, so a new pairing with the same certificate keeps its queue.
    *
-   * - GET `outbox`: the items still to send, oldest first.
+   * - GET `outbox`: the items still to send, oldest first; a ROM still being hashed is not listed yet.
    * - GET `outbox/file?id=&offset=`: up to pc_outbox::max_chunk raw bytes of an item's file; the `X-Solstice-Size`
-   *   header has the size of the whole file. 412 when the file changed on the disk after it was queued.
+   *   header has the size of the whole file. 412 when the file changed on the disk after it was queued, or the user
+   *   of this PC can no longer read it: for good, that id never reads again; the client ends it as failed.
    * - POST `outbox/done?id=&result=ok|failed&msg=`: how an item ended; it leaves the client's queue.
    * - POST `outbox/consoles`: the client's consoles, one per line, `slug<TAB>name<TAB>.ext1,.ext2`.
    */

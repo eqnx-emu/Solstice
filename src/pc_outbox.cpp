@@ -10,10 +10,13 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <random>
+#include <thread>
 
 // lib includes
 #include <nlohmann/json.hpp>
+#include <openssl/evp.h>
 
 // local includes
 #include "config.h"
@@ -98,6 +101,38 @@ namespace pc_outbox {
           --end;
         }
         out.resize(end);
+      }
+      return out;
+    }
+
+    // SHA-256 of a file in lowercase hex; empty when it can't be read or `stop` turned true.
+    std::string hash_file(const fs::path &file, const std::atomic<bool> &stop) {
+      std::ifstream in(file, std::ios::binary);
+      if (!in) {
+        return {};
+      }
+      std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+      if (!ctx || !EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr)) {
+        return {};
+      }
+      std::vector<char> buffer(1024 * 1024);
+      while (in) {
+        if (stop) {
+          return {};
+        }
+        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        if (const auto got = in.gcount(); got > 0 && !EVP_DigestUpdate(ctx.get(), buffer.data(), static_cast<std::size_t>(got))) {
+          return {};
+        }
+      }
+      std::array<unsigned char, EVP_MAX_MD_SIZE> digest {};
+      unsigned int size = 0;
+      if (!in.eof() || !EVP_DigestFinal_ex(ctx.get(), digest.data(), &size)) {
+        return {};
+      }
+      std::string out;
+      for (unsigned int i = 0; i < size; ++i) {
+        out += std::format("{:02x}", digest[i]);
       }
       return out;
     }
@@ -217,6 +252,48 @@ namespace pc_outbox {
       file_(std::move(file)) {
   }
 
+  queue_t::~queue_t() {
+    stopping_ = true;
+    wait_prepared();
+  }
+
+  void queue_t::wait_prepared() {
+    std::unique_lock lock {mutex_};
+    prepared_.wait(lock, [this] {
+      return preparing_ == 0;
+    });
+  }
+
+  void queue_t::prepare(std::string id, fs::path file) {
+    std::string sha;
+    as_user([&] {
+      sha = hash_file(file, stopping_);
+    });
+    {
+      std::lock_guard lock {mutex_};
+      const auto it = std::ranges::find_if(items_, [&](const item_t &i) {
+        return i.id == id;
+      });
+      // Gone when the user took it out meanwhile; left `preparing` when this queue stops, see load.
+      if (it != items_.end() && it->state == "preparing" && !stopping_) {
+        auto items = items_;
+        auto &item = items[static_cast<std::size_t>(it - items_.begin())];
+        if (sha.empty()) {
+          item.state = "failed";
+          item.message = "Cannot read the file";
+        } else {
+          item.state = "queued";
+          item.sha256 = std::move(sha);
+        }
+        // Kept even when the disk refuses the write: the hash is right, and the next write saves it.
+        save_locked(items, consoles_);
+        items_ = std::move(items);
+      }
+      --preparing_;
+    }
+    prepared_.notify_all();
+  }
+
   void queue_t::load() {
     if (loaded_) {
       return;
@@ -234,6 +311,11 @@ namespace pc_outbox {
       for (const auto &item : *items) {
         if (item.is_object()) {
           items_.push_back(from_json(item));
+          // Its hash stopped with the previous run.
+          if (items_.back().state == "preparing") {
+            items_.back().state = "failed";
+            items_.back().message = "Interrupted: queue the file again";
+          }
         }
       }
     }
@@ -294,7 +376,7 @@ namespace pc_outbox {
     item.client = client;
     item.file = path_utf8(file);
     item.name = path_utf8(file.filename());
-    if (item.file.empty() || item.name.empty()) {
+    if (item.file.empty() || item.name.empty() || item.name.size() > max_name) {
       return status_e::bad_request;
     }
     auto status = status_e::ok;
@@ -329,23 +411,27 @@ namespace pc_outbox {
       if (item.console.empty()) {
         return status_e::ambiguous;
       }
-      // Hashed outside the lock: a large ROM takes seconds.
-      as_user([&] {
-        item.sha256 = pc_saves::file_sha256(file);
-      });
-      if (item.sha256.empty()) {
-        return status_e::io_error;
-      }
+      // Hashed on its own thread: a large ROM takes a while, and the web UI waits for this answer.
+      item.state = "preparing";
     }
     item.added = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
     item.id = new_id();
 
     std::lock_guard lock {mutex_};
     load();
+    if (stopping_) {
+      return status_e::io_error;
+    }
     items_.push_back(item);
     if (!save_locked(items_, consoles_)) {
       items_.pop_back();
       return status_e::io_error;
+    }
+    if (item.state == "preparing") {
+      ++preparing_;
+      std::thread([this, id = item.id, file] {
+        prepare(id, file);
+      }).detach();
     }
     out = std::move(item);
     return status_e::ok;

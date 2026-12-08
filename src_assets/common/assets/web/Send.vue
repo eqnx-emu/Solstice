@@ -63,6 +63,7 @@
     <h2 class="h5">{{ $t('send.queue') }}</h2>
     <div class="sx-panel">
       <div class="sx-panel-body">
+        <p class="sx-hint">{{ $t('send.queue_desc') }}</p>
         <div v-if="items.length === 0" class="text-muted">{{ $t('send.queue_empty') }}</div>
         <table v-else class="table align-middle mb-0">
           <thead>
@@ -85,7 +86,7 @@
               </td>
               <td class="text-end">
                 <button class="btn btn-sm btn-outline-danger" type="button" @click="remove(item)">
-                  {{ item.state === 'queued' ? $t('_common.cancel') : $t('send.clear') }}
+                  {{ item.state === 'queued' || item.state === 'preparing' ? $t('_common.cancel') : $t('send.clear') }}
                 </button>
               </td>
             </tr>

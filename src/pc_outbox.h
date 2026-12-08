@@ -5,8 +5,10 @@
  * the path on the disk: nothing is uploaded through the browser and the client never sends a path. The client asks
  * for its queue, reads each file by id in chunks of at most max_chunk bytes, then says how it ended. A file that
  * changed on the disk after it was queued (size or modification time) is refused, so a client never mixes two
- * versions of it. ROMs carry their SHA-256, computed when they are queued; packages (`.nsp`, `.nsz`) don't, since
- * the installer checks the package's own hashes.
+ * versions of it; that refusal (412) is for good: the item fails and the user queues the file again, under a new id.
+ * ROMs carry their SHA-256, computed on a thread of their own after they are queued: until then the item is
+ * `preparing` and the client doesn't see it. Packages (`.nsp`, `.nsz`) carry none, since the installer checks the
+ * package's own hashes.
  *
  * Only files on this PC's own disks are taken: no device path (`\\?\`, `\\.\`) and no network share (`\\server\`,
  * `//server/`). When the service runs as SYSTEM, the files are opened with the rights of the user signed in to this
@@ -15,6 +17,8 @@
 #pragma once
 
 // standard includes
+#include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
@@ -27,6 +31,7 @@ namespace pc_outbox {
   constexpr std::size_t max_consoles_body = 64 * 1024;  ///< Largest console list a client sends, in bytes.
   constexpr std::size_t max_finished = 50;  ///< Finished items kept per client, for the web UI.
   constexpr std::size_t max_message = 200;  ///< Longest message kept of a failed item, in bytes of UTF-8.
+  constexpr std::size_t max_name = 200;  ///< Longest file name queued, in bytes of UTF-8.
 
   /**
    * @brief Outcome of a queue operation, mapped to an HTTP status by the caller.
@@ -57,13 +62,13 @@ namespace pc_outbox {
     std::string id;  ///< 16 hex digits.
     std::string client;  ///< Fingerprint of the client's certificate, see pc_saves::cert_fingerprint.
     std::string file;  ///< Path on this PC, UTF-8.
-    std::string name;  ///< File name, UTF-8.
+    std::string name;  ///< File name, UTF-8, at most max_name bytes.
     std::uint64_t size = 0;  ///< Bytes, when queued.
     std::int64_t stamp = 0;  ///< Modification time when queued, in the file clock's ticks.
     std::string kind;  ///< `rom` or `package`.
     std::string console;  ///< Console slug; `switch` for a package.
-    std::string sha256;  ///< ROMs only, lowercase hex.
-    std::string state = "queued";  ///< `queued`, `done` or `failed`.
+    std::string sha256;  ///< ROMs only, lowercase hex; empty while `preparing`.
+    std::string state = "queued";  ///< `preparing` (a ROM being hashed), `queued`, `done` or `failed`.
     std::string message;  ///< What the client said when it failed: valid UTF-8, at most max_message bytes.
     std::int64_t added = 0;  ///< Unix seconds.
   };
@@ -100,15 +105,24 @@ namespace pc_outbox {
     explicit queue_t(std::filesystem::path file);
 
     /**
+     * @brief Stops the hashes still running and waits for their threads.
+     */
+    ~queue_t();
+
+    queue_t(const queue_t &) = delete;
+    queue_t &operator=(const queue_t &) = delete;
+
+    /**
      * @brief Queue a file of this PC for a client.
-     * @details A ROM's console comes from `console`, or from its extension when `console` is empty. A ROM is hashed
-     * here, which takes a while for a large file. The file is opened as the user signed in to this PC, see
-     * local_path for the paths taken.
+     * @details A ROM's console comes from `console`, or from its extension when `console` is empty. A ROM comes back
+     * `preparing`: it is hashed on a thread of its own, then becomes `queued`, or `failed` when the file can't be
+     * read. The file is opened as the user signed in to this PC, see local_path for the paths taken. A file name
+     * longer than max_name bytes is refused.
      */
     status_e add(const std::string &client, const std::filesystem::path &file, const std::string &console, item_t &out);
 
     /**
-     * @brief Items of a client still to send, oldest first.
+     * @brief Items of a client still to send, oldest first; not those still `preparing`.
      */
     std::vector<item_t> pending(const std::string &client);
 
@@ -159,10 +173,16 @@ namespace pc_outbox {
      */
     bool rekey(const std::string &from, const std::string &to);
 
+    /**
+     * @brief Wait until no ROM is being hashed.
+     */
+    void wait_prepared();
+
   private:
     using consoles_list_t = std::vector<std::pair<std::string, std::vector<console_t>>>;
 
     void load();
+    void prepare(std::string id, std::filesystem::path file);
     /**
      * Writes these items and consoles; the caller keeps them in memory only once they are saved, so a failed write
      * changes nothing.
@@ -174,6 +194,9 @@ namespace pc_outbox {
     std::vector<item_t> items_;
     consoles_list_t consoles_;
     bool loaded_ = false;
+    std::size_t preparing_ = 0;  ///< Hashing threads still running.
+    std::condition_variable prepared_;
+    std::atomic<bool> stopping_ = false;
   };
 
   /**
