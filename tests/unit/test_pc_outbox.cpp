@@ -216,3 +216,45 @@ TEST_F(PcOutboxTest, KeepsNewestFinished) {
     return item.id == other.id;
   }));
 }
+
+TEST_F(PcOutboxTest, QueueKeptUnderTheUuidMovesToTheFingerprint) {
+  pc_outbox::item_t item;
+  {
+    // What an older version saved: the queue of "uuid-a".
+    pc_outbox::queue_t queue(dir / "outbox.json");
+    queue.set_consoles("uuid-a", consoles());
+    ASSERT_EQ(queue.add("uuid-a", write("g.gba", "x"), "", item), pc_outbox::status_e::ok);
+  }
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  ASSERT_TRUE(queue.rekey("uuid-a", "fp-a"));
+  const auto pending = queue.pending("fp-a");
+  ASSERT_EQ(pending.size(), 1u);
+  EXPECT_EQ(pending[0].id, item.id);
+  EXPECT_TRUE(queue.pending("uuid-a").empty());
+  EXPECT_EQ(queue.consoles("fp-a").size(), 2u);
+  EXPECT_TRUE(queue.consoles("uuid-a").empty());
+  std::string out;
+  std::uint64_t total = 0;
+  EXPECT_EQ(queue.read("fp-a", item.id, 0, 1, out, total), pc_outbox::status_e::ok);
+  EXPECT_EQ(queue.read("uuid-a", item.id, 0, 1, out, total), pc_outbox::status_e::not_found);
+
+  // Saved: a new queue reads it back under the fingerprint.
+  pc_outbox::queue_t again(dir / "outbox.json");
+  EXPECT_EQ(again.pending("fp-a").size(), 1u);
+  EXPECT_EQ(again.consoles("fp-a").size(), 2u);
+}
+
+TEST_F(PcOutboxTest, NewerConsolesWinWhenMoving) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  queue.set_consoles("uuid-a", consoles());
+  queue.set_consoles("fp-a", pc_outbox::parse_consoles("nes\tNES\t.nes\n"));
+  ASSERT_TRUE(queue.rekey("uuid-a", "fp-a"));
+  const auto list = queue.consoles("fp-a");
+  ASSERT_EQ(list.size(), 1u);
+  EXPECT_EQ(list[0].slug, "nes");
+  EXPECT_TRUE(queue.consoles("uuid-a").empty());
+  // Nothing to move, or the same key: nothing happens.
+  EXPECT_TRUE(queue.rekey("uuid-a", "fp-a"));
+  EXPECT_TRUE(queue.rekey("fp-a", "fp-a"));
+  EXPECT_EQ(queue.consoles("fp-a").size(), 1u);
+}

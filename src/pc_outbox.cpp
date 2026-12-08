@@ -393,6 +393,46 @@ namespace pc_outbox {
     return it == consoles_.end() ? std::vector<console_t> {} : it->second;
   }
 
+  bool queue_t::rekey(const std::string &from, const std::string &to) {
+    if (from.empty() || to.empty() || from == to) {
+      return true;
+    }
+    std::lock_guard lock {mutex_};
+    load();
+    const auto kept_under = [&](const std::string &client) {
+      return std::ranges::find_if(consoles_, [&](const auto &entry) {
+        return entry.first == client;
+      });
+    };
+    const bool has_items = std::ranges::any_of(items_, [&](const item_t &item) {
+      return item.client == from;
+    });
+    if (!has_items && kept_under(from) == consoles_.end()) {
+      return true;
+    }
+    const auto items = items_;
+    const auto consoles = consoles_;
+    for (auto &item : items_) {
+      if (item.client == from) {
+        item.client = to;
+      }
+    }
+    if (const auto old = kept_under(from); old != consoles_.end()) {
+      // The consoles the client gave under its new key are newer.
+      if (kept_under(to) == consoles_.end()) {
+        old->first = to;
+      } else {
+        consoles_.erase(old);
+      }
+    }
+    if (!save_locked()) {
+      items_ = items;
+      consoles_ = consoles;
+      return false;
+    }
+    return true;
+  }
+
   queue_t &queue() {
     static queue_t instance(fs::path(config::sunshine.config_file).parent_path() / "outbox.json");
     return instance;

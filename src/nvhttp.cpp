@@ -2264,7 +2264,8 @@ namespace nvhttp {
 
   /**
    * @brief Handle the outbox requests of a paired client.
-   * @details Same rules as the save backups: the client is found by its certificate and only sees its own items.
+   * @details Same rules as the save backups: the client is found by its certificate and only sees its own items,
+   * kept under the certificate's fingerprint, so a new pairing with the same certificate keeps its queue.
    *
    * - GET `outbox`: the items still to send, oldest first.
    * - GET `outbox/file?id=&offset=`: up to pc_outbox::max_chunk raw bytes of an item's file; the `X-Solstice-Size`
@@ -2274,12 +2275,14 @@ namespace nvhttp {
    */
   void solstice_outbox(const std::string &action, const resp_https_t &response, const req_https_t &request, const pc_saves::client_t &client, const args_t &args) {
     auto &queue = pc_outbox::queue();
+    // What an older version kept under the pairing's uuid.
+    queue.rekey(client.uuid, client.id);
     const auto id = get_arg(args, "id", "");
 
     if (action == "outbox") {
       pt::ptree tree;
       auto &root = tree.put_child("root", {});
-      for (const auto &item : queue.pending(client.uuid)) {
+      for (const auto &item : queue.pending(client.id)) {
         pt::ptree node;
         node.put("id", item.id);
         node.put("name", item.name);
@@ -2294,7 +2297,7 @@ namespace nvhttp {
       const auto offset = number_arg<std::uint64_t>(args, "offset").value_or(0);
       std::string data;
       std::uint64_t total = 0;
-      const auto status = queue.read(client.uuid, id, offset, pc_outbox::max_chunk, data, total);
+      const auto status = queue.read(client.id, id, offset, pc_outbox::max_chunk, data, total);
       if (status != pc_outbox::status_e::ok) {
         outbox_reply(response, status);
         return;
@@ -2303,7 +2306,7 @@ namespace nvhttp {
     } else if (action == "outbox/done") {
       const bool ok = get_arg(args, "result", "") == "ok";
       const auto message = get_arg(args, "msg", "");
-      const auto status = queue.finish(client.uuid, id, ok, message);
+      const auto status = queue.finish(client.id, id, ok, message);
       outbox_reply(response, status);
       if (status == pc_outbox::status_e::ok) {
         BOOST_LOG(info) << "Sent to "sv << client.name << ": "sv << id << (ok ? " ok"sv : " failed: "sv) << (ok ? ""s : message);
@@ -2314,7 +2317,7 @@ namespace nvhttp {
         outbox_reply(response, pc_outbox::status_e::bad_request);
         return;
       }
-      queue.set_consoles(client.uuid, pc_outbox::parse_consoles(body));
+      queue.set_consoles(client.id, pc_outbox::parse_consoles(body));
       outbox_reply(response, pc_outbox::status_e::ok);
     } else {
       not_found<SunshineHTTPS>(response, request);

@@ -1446,6 +1446,22 @@ namespace confighttp {
   }
 
   /**
+   * @brief Key of a paired client in the send queue: the fingerprint of its certificate.
+   * @details A new pairing with the same certificate keeps the key, unlike the uuid. What an older version kept under
+   * the uuid moves to the key.
+   *
+   * @param uuid Uuid of the pairing.
+   * @return Empty for a uuid that is not paired.
+   */
+  std::string send_key(const std::string &uuid) {
+    auto key = pc_saves::cert_fingerprint(nvhttp::get_cert_by_uuid(uuid));
+    if (!key.empty()) {
+      pc_outbox::queue().rekey(uuid, key);
+    }
+    return key;
+  }
+
+  /**
    * @brief Get the paired clients a file can be sent to, with the consoles each one said it has.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1466,7 +1482,7 @@ namespace confighttp {
       }
       const auto uuid = client.value("uuid", "");
       nlohmann::json consoles = nlohmann::json::array();
-      for (const auto &console : pc_outbox::queue().consoles(uuid)) {
+      for (const auto &console : pc_outbox::queue().consoles(send_key(uuid))) {
         consoles.push_back({{"slug", console.slug}, {"name", console.name}, {"extensions", console.extensions}});
       }
       devices.push_back({{"uuid", uuid}, {"name", client.value("name", "")}, {"consoles", consoles}});
@@ -1480,6 +1496,7 @@ namespace confighttp {
 
   /**
    * @brief Get every file queued for the paired clients.
+   * @details `client` of an item is the uuid of its paired client; empty once the client is no longer paired.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
    *
@@ -1492,11 +1509,21 @@ namespace confighttp {
 
     print_req(request);
 
+    // The queue keeps clients by fingerprint; the web UI knows them by uuid.
+    std::map<std::string, std::string> uuids;
+    for (const auto &client : nvhttp::get_all_clients()) {
+      const auto uuid = client.value("uuid", "");
+      if (auto key = send_key(uuid); !key.empty()) {
+        uuids[std::move(key)] = uuid;
+      }
+    }
+
     nlohmann::json items = nlohmann::json::array();
     for (const auto &item : pc_outbox::queue().all()) {
+      const auto uuid = uuids.find(item.client);
       items.push_back({
         {"id", item.id},
-        {"client", item.client},
+        {"client", uuid == uuids.end() ? std::string {} : uuid->second},
         {"file", item.file},
         {"name", item.name},
         {"size", item.size},
@@ -1551,14 +1578,15 @@ namespace confighttp {
       const auto uuid = input_tree.value("uuid", "");
       const auto path = input_tree.value("path", "");
       const auto console = input_tree.value("console", "");
-      if (nvhttp::get_cert_by_uuid(uuid).empty()) {
+      const auto key = send_key(uuid);
+      if (key.empty()) {
         bad_request(response, "Unknown device");
         return;
       }
 
       pc_outbox::item_t item;
       // Same path conversion as /api/browse, which gave the path.
-      switch (pc_outbox::queue().add(uuid, fs::path(path), console, item)) {
+      switch (pc_outbox::queue().add(key, fs::path(path), console, item)) {
         case pc_outbox::status_e::ok:
           break;
         case pc_outbox::status_e::not_found:

@@ -49,7 +49,7 @@ namespace pc_outbox {
    */
   struct item_t {
     std::string id;  ///< 16 hex digits.
-    std::string client;  ///< Uuid of the client's certificate.
+    std::string client;  ///< Fingerprint of the client's certificate, see pc_saves::cert_fingerprint.
     std::string file;  ///< Path on this PC, UTF-8.
     std::string name;  ///< File name, UTF-8.
     std::uint64_t size = 0;  ///< Bytes, when queued.
@@ -130,6 +130,16 @@ namespace pc_outbox {
      * @brief The consoles a client said it has; empty before it said.
      */
     std::vector<console_t> consoles(const std::string &client);
+
+    /**
+     * @brief Move the items and consoles kept under `from` to `to`.
+     * @details Queues used to be kept by the pairing's uuid, which a new pairing changes; they are now kept by the
+     * certificate's fingerprint. Called with both keys of a client, it moves what an older version saved. Nothing
+     * happens when nothing is kept under `from`, or when `from` equals `to`.
+     *
+     * @return False when the queue can't be saved; nothing moves then.
+     */
+    bool rekey(const std::string &from, const std::string &to);
 
   private:
     void load();
