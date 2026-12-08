@@ -1,8 +1,9 @@
 /**
  * @file src/pc_saves.h
  * @brief Declarations for the save backups that Equinox clients keep on this PC.
- * @details Each paired client has its own folder, found by the uuid of its certificate. The client's name is only
- * used to name the folder the first time; a renamed client keeps its folder. A file is sent in chunks of at most
+ * @details Each paired client has its own folder, found by the SHA-256 of its certificate, so a client that pairs
+ * again with the same certificate finds its folder. The client's name is only used to name the folder the first
+ * time; a renamed client keeps its folder. A client with a new certificate can adopt the folder of another one. A file is sent in chunks of at most
  * max_chunk bytes and committed with its SHA-256. The client always wins: a commit makes its file the current one
  * and moves the previous one into `.versions`, which keeps the newest kept_versions of each file.
  */
@@ -38,8 +39,17 @@ namespace pc_saves {
    * @brief Paired client that owns a folder.
    */
   struct client_t {
-    std::string uuid;  ///< Uuid of the client's certificate.
+    std::string id;  ///< SHA-256 of the client's certificate, see cert_fingerprint; the same after a new pairing.
     std::string name;  ///< Name the client paired with, only for the folder's first name.
+    std::string uuid;  ///< Uuid of the current pairing; a folder remembered under it is moved to `id`.
+  };
+
+  /**
+   * @brief Folder of the store and the clients that use it.
+   */
+  struct folder_t {
+    std::string name;  ///< Folder name under the root.
+    std::vector<std::string> ids;  ///< Clients (client_t::id) that use it; empty when no client does.
   };
 
   /**
@@ -90,6 +100,12 @@ namespace pc_saves {
   std::string folder_name(std::string_view name);
 
   /**
+   * @brief Fingerprint of a client certificate: the SHA-256 of its DER bytes in lowercase hex.
+   * @details Text that is not a PEM certificate is hashed as it is. Empty for empty text.
+   */
+  std::string cert_fingerprint(std::string_view pem);
+
+  /**
    * @brief Save backups of the paired clients under one root folder.
    * @details Thread-safe.
    */
@@ -101,6 +117,21 @@ namespace pc_saves {
      * @brief Folder of a client, created and remembered on first use.
      */
     std::filesystem::path client_dir(const client_t &client);
+
+    /**
+     * @brief Client folders under the root, sorted by name, with the clients that use them.
+     */
+    std::vector<folder_t> folders();
+
+    /**
+     * @brief Give an existing folder to a client, for example a Switch that paired with a new certificate.
+     * @details The folder stops belonging to any other client; the client's previous folder stays on disk and can
+     * be adopted again. Nothing changes when the mapping can't be written.
+     *
+     * @return not_found when no such folder exists, bad_request for an empty id or a folder name that is not one
+     * component, io_error when the mapping can't be written.
+     */
+    status_e adopt(std::string_view id, std::string_view folder);
 
     /**
      * @brief Current files of a console, sorted by path.

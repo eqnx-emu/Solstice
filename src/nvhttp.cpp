@@ -2158,17 +2158,24 @@ namespace nvhttp {
 
   /**
    * @brief Paired client of a request's certificate, for the save backups.
+   * @details The client is known by the fingerprint of its certificate, which a new pairing with the same
+   * certificate keeps, unlike the pairing's uuid.
    *
-   * @return Empty uuid when the certificate is not a paired client.
+   * @return Empty id when the certificate is not a paired client.
    */
   pc_saves::client_t saves_client(const std::string &certificate) {
-    std::lock_guard lock {client_auth_mutex()};
-    for (const auto &named_cert : client_root.named_devices) {
-      if (named_cert.cert == certificate) {
-        return {named_cert.uuid, named_cert.name};
+    pc_saves::client_t client;
+    {
+      std::lock_guard lock {client_auth_mutex()};
+      const auto it = std::ranges::find(client_root.named_devices, certificate, &named_cert_t::cert);
+      if (it == client_root.named_devices.end()) {
+        return {};
       }
+      client.name = it->name;
+      client.uuid = it->uuid;
     }
-    return {};
+    client.id = pc_saves::cert_fingerprint(certificate);
+    return client;
   }
 
   /**
@@ -2253,7 +2260,7 @@ namespace nvhttp {
     }
 
     const auto client = saves_client(certificate);
-    if (client.uuid.empty()) {
+    if (client.id.empty()) {
       saves_reply(response, pc_saves::status_e::bad_request);
       return;
     }

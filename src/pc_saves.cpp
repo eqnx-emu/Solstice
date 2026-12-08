@@ -14,6 +14,8 @@
 // lib includes
 #include <nlohmann/json.hpp>
 #include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/x509.h>
 
 // local includes
 #include "config.h"
@@ -26,7 +28,7 @@ namespace pc_saves {
   namespace {
     using json = nlohmann::json;
 
-    constexpr auto devices_file = "devices.json"sv;  // uuid -> folder name
+    constexpr auto devices_file = "devices.json"sv;  // certificate fingerprint (older: uuid) -> folder name
     constexpr auto index_file = ".index.json"sv;  // "kind/console/path" -> size, mtime, sha256, ftime
     constexpr auto versions_dir = ".versions"sv;
     constexpr auto incoming_dir = ".incoming"sv;
@@ -84,12 +86,21 @@ namespace pc_saves {
       return out;
     }
 
-    // Name of the bytes received for one file, the same for every chunk.
-    std::string incoming_name(std::string_view key) {
+    std::string sha256_hex(std::string_view data, std::size_t bytes = 32) {
       std::array<unsigned char, EVP_MAX_MD_SIZE> digest {};
       unsigned int size = 0;
-      EVP_Digest(key.data(), key.size(), digest.data(), &size, EVP_sha256(), nullptr);
-      return hex(digest.data(), std::min<unsigned int>(size, 16)) + ".part";
+      EVP_Digest(data.data(), data.size(), digest.data(), &size, EVP_sha256(), nullptr);
+      return hex(digest.data(), std::min<std::size_t>(size, bytes));
+    }
+
+    // Name of the bytes received for one file, the same for every chunk.
+    std::string incoming_name(std::string_view key) {
+      return sha256_hex(key, 16) + ".part";
+    }
+
+    // A folder name the store made: one component, not hidden.
+    bool valid_folder(std::string_view folder) {
+      return !folder.starts_with('.') && folder.find('/') == std::string_view::npos && valid_path(folder);
     }
 
     std::string key_of(std::string_view kind, std::string_view console, std::string_view path) {
@@ -187,6 +198,25 @@ namespace pc_saves {
     return out.empty() ? "Switch"s : out;
   }
 
+  std::string cert_fingerprint(std::string_view pem) {
+    if (pem.empty()) {
+      return {};
+    }
+    std::string der;
+    if (BIO *bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()))) {
+      if (X509 *cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) {
+        if (const int size = i2d_X509(cert, nullptr); size > 0) {
+          der.resize(static_cast<std::size_t>(size));
+          auto *out = reinterpret_cast<unsigned char *>(der.data());
+          i2d_X509(cert, &out);
+        }
+        X509_free(cert);
+      }
+      BIO_free(bio);
+    }
+    return sha256_hex(der.empty() ? pem : std::string_view(der));
+  }
+
   std::string file_sha256(const fs::path &file) {
     std::ifstream in(file, std::ios::binary);
     if (!in) {
@@ -225,8 +255,16 @@ namespace pc_saves {
   fs::path store_t::client_dir_locked(const client_t &client) {
     const auto devices_path = root_ / devices_file;
     auto devices = read_json(devices_path);
-    if (const auto it = devices.find(client.uuid); it != devices.end() && it->is_string()) {
+    if (const auto it = devices.find(client.id); it != devices.end() && it->is_string()) {
       return root_ / utf8_path(it->get<std::string>());
+    }
+    // A folder remembered under the uuid of the pairing, before folders followed the certificate.
+    if (const auto it = client.uuid.empty() ? devices.end() : devices.find(client.uuid); it != devices.end() && it->is_string()) {
+      const auto folder = it->get<std::string>();
+      devices.erase(it);
+      devices[client.id] = folder;
+      write_json(devices_path, devices);
+      return root_ / utf8_path(folder);
     }
     // A new client: its name, with a number when another client took it.
     const auto base = folder_name(client.name);
@@ -241,9 +279,49 @@ namespace pc_saves {
       }
       folder = std::format("{} ({})", base, n);
     }
-    devices[client.uuid] = folder;
+    devices[client.id] = folder;
     write_json(devices_path, devices);
     return root_ / utf8_path(folder);
+  }
+
+  std::vector<folder_t> store_t::folders() {
+    std::lock_guard lock {mutex_};
+    const auto devices = read_json(root_ / devices_file);
+    std::vector<folder_t> out;
+    std::error_code ec;
+    for (fs::directory_iterator it(root_, ec), end; !ec && it != end; it.increment(ec)) {
+      const auto name = path_utf8(it->path().filename());
+      if (!it->is_directory(ec) || !valid_folder(name)) {
+        continue;
+      }
+      folder_t folder {name, {}};
+      for (const auto &[id, value] : devices.items()) {
+        if (value.is_string() && value.get<std::string>() == name) {
+          folder.ids.push_back(id);
+        }
+      }
+      out.push_back(std::move(folder));
+    }
+    std::ranges::sort(out, {}, &folder_t::name);
+    return out;
+  }
+
+  status_e store_t::adopt(std::string_view id, std::string_view folder) {
+    if (id.empty() || !valid_folder(folder)) {
+      return status_e::bad_request;
+    }
+    std::lock_guard lock {mutex_};
+    std::error_code ec;
+    if (!fs::is_directory(root_ / utf8_path(folder), ec)) {
+      return status_e::not_found;
+    }
+    const auto devices_path = root_ / devices_file;
+    auto devices = read_json(devices_path);
+    for (auto it = devices.begin(); it != devices.end();) {
+      it = it->is_string() && it->get<std::string>() == folder ? devices.erase(it) : std::next(it);
+    }
+    devices[std::string(id)] = std::string(folder);
+    return write_json(devices_path, devices) ? status_e::ok : status_e::io_error;
   }
 
   status_e store_t::list(const client_t &client, std::string_view kind, std::string_view console, std::vector<file_t> &out) {

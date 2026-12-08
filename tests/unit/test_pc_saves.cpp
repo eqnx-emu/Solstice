@@ -13,6 +13,7 @@
 #include <vector>
 
 // local includes
+#include <src/crypto.h>
 #include <src/pc_saves.h>
 
 namespace fs = std::filesystem;
@@ -116,6 +117,72 @@ TEST_F(PcSavesTest, ClientFolderFollowsUuidNotName) {
   // The mapping survives a new store.
   pc_saves::store_t again(dir);
   EXPECT_EQ(again.client_dir({"uuid-a", "Outro"}), first);
+}
+
+TEST(PcSavesNames, CertFingerprint) {
+  const auto one = crypto::gen_creds("Switch A"sv, 2048).x509;
+  const auto two = crypto::gen_creds("Switch A"sv, 2048).x509;
+  const auto fingerprint = pc_saves::cert_fingerprint(one);
+  EXPECT_TRUE(pc_saves::valid_sha256(fingerprint));
+  // The same certificate, also with other line endings around it, gives the same fingerprint.
+  EXPECT_EQ(pc_saves::cert_fingerprint("\r\n" + one), fingerprint);
+  EXPECT_NE(pc_saves::cert_fingerprint(two), fingerprint);
+  EXPECT_EQ(pc_saves::cert_fingerprint(""), "");
+  EXPECT_EQ(pc_saves::cert_fingerprint("abc"), sha_abc);
+}
+
+TEST_F(PcSavesTest, PairingAgainWithTheSameCertificateKeepsTheFolder) {
+  pc_saves::store_t store(dir);
+  const auto cert = crypto::gen_creds("Switch A"sv, 2048).x509;
+  const auto id = pc_saves::cert_fingerprint(cert);
+  const auto first = store.client_dir({id, "Switch da Sala", "pairing-1"});
+  // Unpaired and paired again: a new uuid, the same certificate.
+  EXPECT_EQ(store.client_dir({id, "Switch da Sala", "pairing-2"}), first);
+  // A new certificate is a new client.
+  const auto other = pc_saves::cert_fingerprint(crypto::gen_creds("Switch A"sv, 2048).x509);
+  fs::create_directories(first);
+  EXPECT_NE(store.client_dir({other, "Switch da Sala", "pairing-3"}), first);
+}
+
+TEST_F(PcSavesTest, FolderRememberedByUuidMovesToTheFingerprint) {
+  std::ofstream(dir / "devices.json", std::ios::binary) << R"({"uuid-old": "Switch da Sala"})";
+  pc_saves::store_t store(dir);
+  EXPECT_EQ(store.client_dir({"fingerprint-a", "Outro Nome", "uuid-old"}).filename(), "Switch da Sala");
+  // The uuid is not needed anymore.
+  EXPECT_EQ(store.client_dir({"fingerprint-a", "Outro Nome", "uuid-new"}).filename(), "Switch da Sala");
+  const auto devices = read(dir / "devices.json");
+  EXPECT_EQ(devices.find("uuid-old"), std::string::npos);
+  EXPECT_NE(devices.find("fingerprint-a"), std::string::npos);
+}
+
+TEST_F(PcSavesTest, AdoptTheFolderOfAnotherClient) {
+  pc_saves::store_t store(dir);
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  const pc_saves::client_t new_cert {"fingerprint-new", "Switch da Sala"};
+  const auto own = store.client_dir(new_cert);
+  fs::create_directories(own);
+  EXPECT_EQ(own.filename(), "Switch da Sala (2)");
+
+  auto folders = store.folders();
+  ASSERT_EQ(folders.size(), 2u);
+  EXPECT_EQ(folders[0].name, "Switch da Sala");
+  EXPECT_EQ(folders[0].ids, std::vector<std::string> {"uuid-a"});
+
+  EXPECT_EQ(store.adopt(new_cert.id, "Switch da Sala"), pc_saves::status_e::ok);
+  std::string data;
+  std::uint64_t total = 0;
+  ASSERT_EQ(store.read(new_cert, "saves", "snes", "game.srm", "", 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data, "abc");
+  // The folder left its previous client, and the adopter's old folder is free.
+  folders = store.folders();
+  EXPECT_EQ(folders[0].ids, std::vector<std::string> {"fingerprint-new"});
+  EXPECT_TRUE(folders[1].ids.empty());
+
+  EXPECT_EQ(store.adopt(new_cert.id, "Missing"), pc_saves::status_e::not_found);
+  EXPECT_EQ(store.adopt(new_cert.id, "../x"), pc_saves::status_e::bad_request);
+  EXPECT_EQ(store.adopt(new_cert.id, ".incoming"), pc_saves::status_e::bad_request);
+  EXPECT_EQ(store.adopt("", "Switch da Sala"), pc_saves::status_e::bad_request);
 }
 
 TEST_F(PcSavesTest, ChunksCommitAndList) {

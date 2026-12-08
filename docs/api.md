@@ -64,6 +64,12 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/clients/update
 @copydoc confighttp::updateClient()
 
+## GET /api/saves/folders
+@copydoc confighttp::getSaveFolders()
+
+## POST /api/saves/adopt
+@copydoc confighttp::adoptSaveFolder()
+
 ## GET /api/config
 @copydoc confighttp::getConfig()
 
