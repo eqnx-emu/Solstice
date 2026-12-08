@@ -168,7 +168,8 @@ jobs:
           EXTRA_CMAKE_ARGS: ${{ inputs.extra_cmake_args }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-          MSYS2_PATH_TYPE: inherit        run: |
+          MSYS2_PATH_TYPE: inherit
+        run: |
           set -euo pipefail
           ccache --zero-stats
           cmake \
