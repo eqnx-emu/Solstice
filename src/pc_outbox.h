@@ -7,6 +7,10 @@
  * changed on the disk after it was queued (size or modification time) is refused, so a client never mixes two
  * versions of it. ROMs carry their SHA-256, computed when they are queued; packages (`.nsp`, `.nsz`) don't, since
  * the installer checks the package's own hashes.
+ *
+ * Only files on this PC's own disks are taken: no device path (`\\?\`, `\\.\`) and no network share (`\\server\`,
+ * `//server/`). When the service runs as SYSTEM, the files are opened with the rights of the user signed in to this
+ * PC, so the web UI can't send a file that user can't read.
  */
 #pragma once
 
@@ -32,6 +36,7 @@ namespace pc_outbox {
     not_found,  ///< No such item, or no such file on the disk.
     changed,  ///< The file changed on the disk after it was queued.
     ambiguous,  ///< The console can't be told from the file's extension: the user has to pick it.
+    denied,  ///< The user signed in to this PC can't read the file, or nobody is signed in.
     io_error  ///< The disk refused a read or a write.
   };
 
@@ -63,6 +68,12 @@ namespace pc_outbox {
   };
 
   /**
+   * @brief Whether a path may be queued: absolute, on this PC's own disks.
+   * @details Refuses device paths (`\\?\`, `\\.\`) and network shares (`\\server\`, `//server/`).
+   */
+  bool local_path(const std::filesystem::path &file);
+
+  /**
    * @brief Whether a file name is a package the client installs: `.nsp` or `.nsz`.
    */
   bool is_package(std::string_view name);
@@ -90,7 +101,8 @@ namespace pc_outbox {
     /**
      * @brief Queue a file of this PC for a client.
      * @details A ROM's console comes from `console`, or from its extension when `console` is empty. A ROM is hashed
-     * here, which takes a while for a large file.
+     * here, which takes a while for a large file. The file is opened as the user signed in to this PC, see
+     * local_path for the paths taken.
      */
     status_e add(const std::string &client, const std::filesystem::path &file, const std::string &console, item_t &out);
 

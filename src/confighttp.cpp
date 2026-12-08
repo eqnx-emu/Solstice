@@ -1595,6 +1595,9 @@ namespace confighttp {
         case pc_outbox::status_e::ambiguous:
           bad_request(response, "ambiguous");
           return;
+        case pc_outbox::status_e::denied:
+          bad_request(response, "The user signed in to this PC cannot read the file");
+          return;
         case pc_outbox::status_e::io_error:
           bad_request(response, "Cannot read the file");
           return;

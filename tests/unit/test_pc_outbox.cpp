@@ -258,3 +258,36 @@ TEST_F(PcOutboxTest, NewerConsolesWinWhenMoving) {
   EXPECT_TRUE(queue.rekey("fp-a", "fp-a"));
   EXPECT_EQ(queue.consoles("fp-a").size(), 1u);
 }
+
+TEST(PcOutboxNames, LocalPathsOnly) {
+#ifdef _WIN32
+  EXPECT_TRUE(pc_outbox::local_path(fs::path(L"C:\\Games\\g.sfc")));
+  EXPECT_TRUE(pc_outbox::local_path(fs::path(L"C:/Games/g.sfc")));
+  EXPECT_FALSE(pc_outbox::local_path(fs::path(L"C:Games\\g.sfc")));  // relative to the drive's current folder
+  EXPECT_FALSE(pc_outbox::local_path(fs::path(L"\\\\?\\C:\\Games\\g.sfc")));
+  EXPECT_FALSE(pc_outbox::local_path(fs::path(L"\\\\.\\PhysicalDrive0")));
+  EXPECT_FALSE(pc_outbox::local_path(fs::path(L"\\\\server\\share\\g.sfc")));
+  EXPECT_FALSE(pc_outbox::local_path(fs::path(L"//server/share/g.sfc")));
+  EXPECT_FALSE(pc_outbox::local_path(fs::path(L"\\/server/share/g.sfc")));
+#else
+  EXPECT_TRUE(pc_outbox::local_path("/home/u/g.sfc"));
+  EXPECT_FALSE(pc_outbox::local_path("//server/share/g.sfc"));
+#endif
+  EXPECT_FALSE(pc_outbox::local_path("Games/g.sfc"));
+  EXPECT_FALSE(pc_outbox::local_path(""));
+}
+
+TEST_F(PcOutboxTest, DevicePathsAndSharesAreRefused) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t item;
+  const auto file = write("g.gba", "x");
+#ifdef _WIN32
+  // The same file through a device path.
+  EXPECT_EQ(queue.add("fp-a", fs::path(L"\\\\?\\" + file.wstring()), "gba", item), pc_outbox::status_e::bad_request);
+  EXPECT_EQ(queue.add("fp-a", fs::path(L"\\\\localhost\\share\\g.gba"), "gba", item), pc_outbox::status_e::bad_request);
+#endif
+  EXPECT_EQ(queue.add("fp-a", "//localhost/share/g.gba", "gba", item), pc_outbox::status_e::bad_request);
+  EXPECT_EQ(queue.add("fp-a", "pc/g.gba", "gba", item), pc_outbox::status_e::bad_request);
+  EXPECT_TRUE(queue.all().empty());
+  EXPECT_EQ(queue.add("fp-a", file, "gba", item), pc_outbox::status_e::ok);
+}

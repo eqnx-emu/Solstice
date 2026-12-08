@@ -2250,6 +2250,7 @@ namespace nvhttp {
         xml = 404;
         break;
       case changed:
+      case denied:
         http = SimpleWeb::StatusCode::client_error_precondition_failed;
         xml = 412;
         break;

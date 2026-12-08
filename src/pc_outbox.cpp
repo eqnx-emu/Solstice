@@ -9,6 +9,7 @@
 #include <chrono>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <random>
 
 // lib includes
@@ -18,6 +19,11 @@
 #include "config.h"
 #include "pc_outbox.h"
 #include "pc_saves.h"
+
+#ifdef _WIN32
+  // platform includes
+  #include "platform/windows/misc.h"
+#endif
 
 using namespace std::literals;
 namespace fs = std::filesystem;
@@ -55,6 +61,26 @@ namespace pc_outbox {
     std::int64_t file_stamp(const fs::path &file, std::error_code &ec) {
       const auto time = fs::last_write_time(file, ec);
       return ec ? 0 : static_cast<std::int64_t>(time.time_since_epoch().count());
+    }
+
+    /**
+     * Runs `work` with the rights of the user signed in to this PC, when the service runs as SYSTEM; as this
+     * process otherwise. False when nobody is signed in, or the impersonation failed: `work` did not run then.
+     */
+    bool as_user(const std::function<void()> &work) {
+#ifdef _WIN32
+      if (platf::is_running_as_system()) {
+        HANDLE token = platf::retrieve_users_token(false);
+        if (!token) {
+          return false;
+        }
+        const auto ec = platf::impersonate_current_user(token, work);
+        CloseHandle(token);
+        return !ec;
+      }
+#endif
+      work();
+      return true;
     }
 
     std::string new_id() {
@@ -97,6 +123,17 @@ namespace pc_outbox {
       return item;
     }
   }  // namespace
+
+  bool local_path(const fs::path &file) {
+    const auto text = path_utf8(file);
+    const auto slash = [](char c) {
+      return c == '\\' || c == '/';
+    };
+    if (text.size() >= 2 && slash(text[0]) && slash(text[1])) {
+      return false;
+    }
+    return file.is_absolute();
+  }
 
   bool is_package(std::string_view name) {
     const auto ext = extension_of(name);
@@ -230,24 +267,35 @@ namespace pc_outbox {
   }
 
   status_e queue_t::add(const std::string &client, const fs::path &file, const std::string &console, item_t &out) {
-    if (client.empty() || file.empty() || (!console.empty() && !pc_saves::valid_console(console))) {
+    if (client.empty() || !local_path(file) || (!console.empty() && !pc_saves::valid_console(console))) {
       return status_e::bad_request;
-    }
-    std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) {
-      return status_e::not_found;
     }
     item_t item;
     item.client = client;
     item.file = path_utf8(file);
     item.name = path_utf8(file.filename());
-    item.size = fs::file_size(file, ec);
-    if (ec) {
-      return status_e::io_error;
+    auto status = status_e::ok;
+    const bool ran = as_user([&] {
+      std::error_code ec;
+      if (!fs::is_regular_file(file, ec)) {
+        status = ec && ec != std::errc::no_such_file_or_directory ? status_e::denied : status_e::not_found;
+        return;
+      }
+      item.size = fs::file_size(file, ec);
+      item.stamp = ec ? 0 : file_stamp(file, ec);
+      if (ec) {
+        status = status_e::io_error;
+        return;
+      }
+      if (!std::ifstream(file, std::ios::binary)) {
+        status = status_e::denied;
+      }
+    });
+    if (!ran) {
+      return status_e::denied;
     }
-    item.stamp = file_stamp(file, ec);
-    if (ec) {
-      return status_e::io_error;
+    if (status != status_e::ok) {
+      return status;
     }
     if (is_package(item.name)) {
       item.kind = "package";
@@ -259,7 +307,9 @@ namespace pc_outbox {
         return status_e::ambiguous;
       }
       // Hashed outside the lock: a large ROM takes seconds.
-      item.sha256 = pc_saves::file_sha256(file);
+      as_user([&] {
+        item.sha256 = pc_saves::file_sha256(file);
+      });
       if (item.sha256.empty()) {
         return status_e::io_error;
       }
@@ -310,30 +360,46 @@ namespace pc_outbox {
       item = *it;
     }
     const auto file = utf8_path(item.file);
-    std::error_code ec;
-    if (!fs::is_regular_file(file, ec)) {
+    if (!local_path(file)) {
       return status_e::changed;
     }
-    const auto size = fs::file_size(file, ec);
-    const auto stamp = ec ? 0 : file_stamp(file, ec);
-    if (ec || size != item.size || stamp != item.stamp) {
-      return status_e::changed;
-    }
-    total = size;
-    if (offset > size) {
-      return status_e::bad_request;
-    }
-    const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(std::min(max, max_chunk), size - offset));
-    std::ifstream in(file, std::ios::binary);
-    if (!in.seekg(static_cast<std::streamoff>(offset))) {
-      return status_e::io_error;
-    }
-    out.resize(count);
-    if (count > 0 && !in.read(out.data(), static_cast<std::streamsize>(count))) {
-      out.clear();
-      return status_e::io_error;
-    }
-    return status_e::ok;
+    auto status = status_e::ok;
+    const bool ran = as_user([&] {
+      std::error_code ec;
+      if (!fs::is_regular_file(file, ec)) {
+        status = status_e::changed;
+        return;
+      }
+      const auto size = fs::file_size(file, ec);
+      const auto stamp = ec ? 0 : file_stamp(file, ec);
+      if (ec || size != item.size || stamp != item.stamp) {
+        status = status_e::changed;
+        return;
+      }
+      total = size;
+      if (offset > size) {
+        status = status_e::bad_request;
+        return;
+      }
+      const auto count = static_cast<std::size_t>(std::min<std::uint64_t>(std::min(max, max_chunk), size - offset));
+      std::ifstream in(file, std::ios::binary);
+      if (!in) {
+        // The user can no longer read it.
+        status = status_e::changed;
+        return;
+      }
+      if (!in.seekg(static_cast<std::streamoff>(offset))) {
+        status = status_e::io_error;
+        return;
+      }
+      out.resize(count);
+      if (count > 0 && !in.read(out.data(), static_cast<std::streamsize>(count))) {
+        out.clear();
+        status = status_e::io_error;
+      }
+    });
+    // Nobody signed in: the client tries again later.
+    return ran ? status : status_e::io_error;
   }
 
   status_e queue_t::finish(const std::string &client, const std::string &id, bool ok, const std::string &message) {

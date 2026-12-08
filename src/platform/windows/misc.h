@@ -7,8 +7,10 @@
 // standard includes
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 // platform includes
 #include <Windows.h>
@@ -61,4 +63,26 @@ namespace platf {
    * @return true if version info was successfully extracted, false otherwise.
    */
   bool getFileVersionInfo(const std::filesystem::path &file_path, std::string &version_str);
+
+  /**
+   * @brief Whether this process runs as the SYSTEM account, as the service does.
+   */
+  bool is_running_as_system();
+
+  /**
+   * @brief Primary token of the user of the active console session.
+   *
+   * @param elevated Whether to take the elevated token when the user is an administrator.
+   * @return The token, to close with CloseHandle; `nullptr` when nobody is signed in.
+   */
+  HANDLE retrieve_users_token(bool elevated);
+
+  /**
+   * @brief Run a callback with the rights of a user, on the calling thread.
+   *
+   * @param user_token Token of the user, see retrieve_users_token.
+   * @param callback Work to do as the user.
+   * @return An error when the impersonation failed; the callback did not run then.
+   */
+  std::error_code impersonate_current_user(HANDLE user_token, std::function<void()> callback);
 }  // namespace platf
