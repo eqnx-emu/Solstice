@@ -64,6 +64,28 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/clients/update
 @copydoc confighttp::updateClient()
 
+## GET /api/saves/folders
+@copydoc confighttp::getSaveFolders()
+
+## POST /api/saves/adopt
+@copydoc confighttp::adoptSaveFolder()
+
+## GET /api/send/devices
+@copydoc confighttp::getSendDevices()
+
+## GET /api/send/queue
+@copydoc confighttp::getSendQueue()
+
+## POST /api/send/queue
+@copydoc confighttp::addSendItem()
+
+## DELETE /api/send/queue/{id}
+@copydoc confighttp::deleteSendItem()
+
+@note A file changed on this PC after it was queued is refused by the Switch for good: `GET /solstice/outbox/file`
+answers 412 for that id, the client ends the item as `failed`, and the file has to be queued again under a new id.
+While nobody is signed in to this PC (after a restart, say) it answers 503 instead: the client tries again later.
+
 ## GET /api/config
 @copydoc confighttp::getConfig()
 

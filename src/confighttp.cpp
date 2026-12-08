@@ -12,6 +12,7 @@
 #include <charconv>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <fstream>
 #include <new>
 #include <optional>
@@ -57,6 +58,8 @@
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "pc_outbox.h"
+#include "pc_saves.h"
 #include "platform/common.h"
 #include "platform/permissions.h"
 #include "process.h"
@@ -1443,6 +1446,212 @@ namespace confighttp {
   }
 
   /**
+   * @brief Key of a paired client in the send queue: the fingerprint of its certificate.
+   * @details A new pairing with the same certificate keeps the key, unlike the uuid. What an older version kept under
+   * the uuid moves to the key.
+   *
+   * @param uuid Uuid of the pairing.
+   * @return Empty for a uuid that is not paired.
+   */
+  std::string send_key(const std::string &uuid) {
+    auto key = pc_saves::cert_fingerprint(nvhttp::get_cert_by_uuid(uuid));
+    if (!key.empty()) {
+      pc_outbox::queue().rekey(uuid, key);
+    }
+    return key;
+  }
+
+  /**
+   * @brief Get the paired clients a file can be sent to, with the consoles each one said it has.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/send/devices|:| GET|:| null}
+   */
+  void getSendDevices(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json devices = nlohmann::json::array();
+    for (const auto &client : nvhttp::get_all_clients()) {
+      if (!client.value("enabled", true)) {
+        continue;
+      }
+      const auto uuid = client.value("uuid", "");
+      nlohmann::json consoles = nlohmann::json::array();
+      for (const auto &console : pc_outbox::queue().consoles(send_key(uuid))) {
+        consoles.push_back({{"slug", console.slug}, {"name", console.name}, {"extensions", console.extensions}});
+      }
+      devices.push_back({{"uuid", uuid}, {"name", client.value("name", "")}, {"consoles", consoles}});
+    }
+
+    nlohmann::json output_tree;
+    output_tree["devices"] = devices;
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Get every file queued for the paired clients.
+   * @details `client` of an item is the uuid of its paired client; empty once the client is no longer paired.
+   * `state` is `preparing` while a ROM is hashed (the Switch doesn't see it yet), then `queued`, `done` or
+   * `failed`. A file changed on this PC after it was queued is refused by the Switch for good (HTTP 412 for that
+   * id): the item fails and the file has to be queued again.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/send/queue|:| GET|:| null}
+   */
+  void getSendQueue(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    // The queue keeps clients by fingerprint; the web UI knows them by uuid.
+    std::map<std::string, std::string> uuids;
+    for (const auto &client : nvhttp::get_all_clients()) {
+      const auto uuid = client.value("uuid", "");
+      if (auto key = send_key(uuid); !key.empty()) {
+        uuids[std::move(key)] = uuid;
+      }
+    }
+
+    nlohmann::json items = nlohmann::json::array();
+    for (const auto &item : pc_outbox::queue().all()) {
+      const auto uuid = uuids.find(item.client);
+      items.push_back({
+        {"id", item.id},
+        {"client", uuid == uuids.end() ? std::string {} : uuid->second},
+        {"file", item.file},
+        {"name", item.name},
+        {"size", item.size},
+        {"kind", item.kind},
+        {"console", item.console},
+        {"state", item.state},
+        {"message", item.message},
+        {"added", item.added},
+      });
+    }
+
+    nlohmann::json output_tree;
+    output_tree["items"] = items;
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Queue a file of this PC for a paired client.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * The body for the POST request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "uuid": "<client uuid>",
+   *   "path": "C:\\Games\\Game.sfc",
+   *   "console": "snes"
+   * }
+   * @endcode
+   * `console` may be empty: it is told by the extension, or the request fails with `ambiguous`. The answer comes
+   * before a ROM is hashed: the item is `preparing` until then. The path must be absolute, on this PC's own disks,
+   * readable by the user signed in to this PC, and its file name at most 200 bytes.
+   *
+   * @api_examples{/api/send/queue|:| POST|:| {"uuid":"<uuid>","path":"C:\\Games\\Game.sfc","console":""}}
+   */
+  void addSendItem(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const nlohmann::json input_tree = nlohmann::json::parse(ss.str());
+      const auto uuid = input_tree.value("uuid", "");
+      const auto path = input_tree.value("path", "");
+      const auto console = input_tree.value("console", "");
+      const auto key = send_key(uuid);
+      if (key.empty()) {
+        bad_request(response, "Unknown device");
+        return;
+      }
+
+      pc_outbox::item_t item;
+      // Same path conversion as /api/browse, which gave the path.
+      switch (pc_outbox::queue().add(key, fs::path(path), console, item)) {
+        case pc_outbox::status_e::ok:
+          break;
+        case pc_outbox::status_e::not_found:
+          bad_request(response, "File not found");
+          return;
+        case pc_outbox::status_e::ambiguous:
+          bad_request(response, "ambiguous");
+          return;
+        case pc_outbox::status_e::denied:
+          bad_request(response, "The user signed in to this PC cannot read the file");
+          return;
+        case pc_outbox::status_e::io_error:
+          bad_request(response, "Cannot read the file");
+          return;
+        default:
+          bad_request(response, "Invalid request");
+          return;
+      }
+      BOOST_LOG(info) << "Queued "sv << item.name << " for "sv << uuid;
+
+      nlohmann::json output_tree;
+      output_tree["status"] = true;
+      output_tree["id"] = item.id;
+      output_tree["console"] = item.console;
+      send_response(response, output_tree);
+    } catch (nlohmann::json::exception &e) {
+      BOOST_LOG(warning) << "Send queue: "sv << e.what();
+      bad_request(response, e.what());
+    }
+  }
+
+  /**
+   * @brief Take a file out of the send queue.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/send/queue/0123456789abcdef|:| DELETE|:| null}
+   */
+  void deleteSendItem(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    const auto status = pc_outbox::queue().remove(request->path_match[1]);
+    if (status == pc_outbox::status_e::not_found) {
+      not_found(response, "No such item");
+      return;
+    }
+    nlohmann::json output_tree;
+    output_tree["status"] = status == pc_outbox::status_e::ok;
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Enable or disable a client.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -1543,6 +1752,112 @@ namespace confighttp {
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "Unpair: "sv << e.what();
+      bad_request(response, e.what());
+    }
+  }
+
+  /**
+   * @brief Get the save backup folders and the paired clients that use them.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * The answer lists each folder with the uuids of the paired clients that use it, and `orphan` when no paired
+   * client does, for example the folder of a Switch that paired again with a new certificate.
+   *
+   * @api_examples{/api/saves/folders|:| GET|:| null}
+   */
+  void getSaveFolders(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    // Fingerprint of each paired client's certificate -> its uuid.
+    std::map<std::string, std::string, std::less<>> uuid_of;
+    for (const auto &client : nvhttp::get_all_clients()) {
+      const auto uuid = client.value("uuid", "");
+      if (const auto id = pc_saves::cert_fingerprint(nvhttp::get_cert_by_uuid(uuid)); !id.empty()) {
+        uuid_of[id] = uuid;
+      }
+    }
+
+    nlohmann::json folders = nlohmann::json::array();
+    for (const auto &folder : pc_saves::store().folders()) {
+      nlohmann::json clients = nlohmann::json::array();
+      for (const auto &id : folder.ids) {
+        if (const auto it = uuid_of.find(id); it != uuid_of.end()) {
+          clients.push_back(it->second);
+        }
+      }
+      const bool orphan = clients.empty();
+      folders.push_back({{"name", folder.name}, {"clients", std::move(clients)}, {"orphan", orphan}});
+    }
+
+    nlohmann::json output_tree;
+    output_tree["folders"] = std::move(folders);
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Give a save backup folder to a paired client.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * The body for the POST request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "uuid": "<uuid of the paired client>",
+   *   "folder": "<folder name from /api/saves/folders>"
+   * }
+   * @endcode
+   *
+   * The folder stops belonging to any other client. The client's previous folder stays on disk.
+   *
+   * @api_examples{/api/saves/adopt|:| POST|:| {"uuid":"<uuid>","folder":"Switch da Sala"}}
+   */
+  void adoptSaveFolder(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const nlohmann::json input_tree = nlohmann::json::parse(ss);
+      const std::string uuid = input_tree.value("uuid", "");
+      const std::string folder = input_tree.value("folder", "");
+      const auto id = pc_saves::cert_fingerprint(nvhttp::get_cert_by_uuid(uuid));
+      if (id.empty()) {
+        bad_request(response, "Unknown client");
+        return;
+      }
+      switch (pc_saves::store().adopt(id, folder)) {
+        case pc_saves::status_e::ok:
+          BOOST_LOG(info) << "Save backups: client "sv << uuid << " adopted folder "sv << folder;
+          send_response(response, nlohmann::json {{"status", true}});
+          return;
+        case pc_saves::status_e::not_found:
+          bad_request(response, "No such folder");
+          return;
+        case pc_saves::status_e::io_error:
+          bad_request(response, "Could not write the folder mapping");
+          return;
+        default:
+          bad_request(response, "Invalid folder");
+          return;
+      }
+    } catch (nlohmann::json::exception &e) {
+      BOOST_LOG(warning) << "Adopt save folder: "sv << e.what();
       bad_request(response, e.what());
     }
   }
@@ -2780,9 +3095,15 @@ namespace confighttp {
     server.resource["^/api/apps/close$"]["POST"] = closeApp;
     server.resource["^/api/apps/steam-import$"]["POST"] = importSteamGames;
     server.resource["^/api/clients/list$"]["GET"] = getClients;
+    server.resource["^/api/send/devices$"]["GET"] = getSendDevices;
+    server.resource["^/api/send/queue$"]["GET"] = getSendQueue;
+    server.resource["^/api/send/queue$"]["POST"] = addSendItem;
+    server.resource["^/api/send/queue/([0-9a-f]{16})$"]["DELETE"] = deleteSendItem;
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/saves/folders$"]["GET"] = getSaveFolders;
+    server.resource["^/api/saves/adopt$"]["POST"] = adoptSaveFolder;
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;

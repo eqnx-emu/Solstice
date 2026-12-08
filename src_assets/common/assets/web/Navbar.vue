@@ -40,6 +40,7 @@ export default {
         { to: '/', label: 'navbar.home', exact: true },
         { to: '/apps', label: 'navbar.applications', also: ['/featured'] },
         { to: '/pin', label: 'navbar.pairing' },
+        { to: '/send', label: 'navbar.send' },
         { to: '/config', label: 'navbar.configuration' },
         { to: '/troubleshooting', label: 'navbar.troubleshoot' },
         { to: '/debug', label: 'navbar.debug' },
