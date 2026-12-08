@@ -2237,7 +2237,8 @@ namespace nvhttp {
    * - GET `saves/list?kind=&console=`: current files with size, client mtime, SHA-256 and versions kept.
    * - POST `saves/put?kind=&console=&path=&offset=`: a chunk of at most pc_saves::max_chunk bytes.
    * - POST `saves/commit?kind=&console=&path=&size=&sha256=&mtime=`: the received bytes become the current file.
-   * - GET `saves/versions?kind=&console=&path=`: previous versions, newest first.
+   * - GET `saves/versions?kind=&console=&path=`: previous versions, newest first, each with `id`, `size` and
+   *   `sha256`.
    * - GET `saves/get?kind=&console=&path=&offset=[&version=]`: up to pc_saves::max_chunk raw bytes; the
    *   `X-Solstice-Size` header has the size of the whole file.
    *
@@ -2323,6 +2324,7 @@ namespace nvhttp {
         pt::ptree node;
         node.put("id", version.id);
         node.put("size", version.size);
+        node.put("sha256", version.sha256);
         root.add_child("version", node);
       }
       saves_reply(response, status, std::move(tree));

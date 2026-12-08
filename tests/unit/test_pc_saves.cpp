@@ -6,6 +6,7 @@
 #include "../tests_common.h"
 
 // standard includes
+#include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -108,6 +109,24 @@ TEST(PcSavesNames, Sha256AndFolders) {
   EXPECT_EQ(pc_saves::folder_name("Switch da Sala"), "Switch da Sala");
   EXPECT_EQ(pc_saves::folder_name("a/b:c"), "a_b_c");
   EXPECT_EQ(pc_saves::folder_name(" .. "), "Switch");
+}
+
+TEST(PcSavesNames, WindowsDeviceNames) {
+  for (const auto *name : {"CON", "con", "Prn.txt", "aux.tar.gz", "NUL", "COM1", "com9.sav", "LPT1", "lpt3.srm", "CON .srm"}) {
+    EXPECT_FALSE(pc_saves::valid_path(name)) << name;
+    EXPECT_FALSE(pc_saves::valid_path(std::string("dir/") + name)) << name;
+    EXPECT_TRUE(pc_saves::folder_name(name).starts_with("_")) << name;
+  }
+  EXPECT_TRUE(pc_saves::valid_path("CONSOLE.sav"));
+  EXPECT_TRUE(pc_saves::valid_path("COM10.sav"));
+  EXPECT_EQ(pc_saves::folder_name("Console"), "Console");
+}
+
+TEST(PcSavesNames, ComponentsOfAtMost200Bytes) {
+  EXPECT_TRUE(pc_saves::valid_path(std::string(200, 'a')));
+  EXPECT_FALSE(pc_saves::valid_path(std::string(201, 'a')));
+  EXPECT_TRUE(pc_saves::valid_path("dir/" + std::string(200, 'a')));
+  EXPECT_FALSE(pc_saves::valid_path(std::string(201, 'a') + "/x"));
 }
 
 TEST_F(PcSavesTest, FileSha256) {
@@ -222,6 +241,42 @@ TEST_F(PcSavesTest, ClientWhoseFolderCannotBeRememberedIsRefused) {
   EXPECT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::io_error);
   std::vector<pc_saves::file_t> files;
   EXPECT_EQ(store.list(switch_a, "saves", "snes", files), pc_saves::status_e::io_error);
+}
+
+TEST_F(PcSavesTest, VersionsCarryTheirSha256) {
+  pc_saves::store_t store(dir);
+  const std::string name = "game.srm";
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, name, "abc", sha_abc, changed), pc_saves::status_e::ok);
+  ASSERT_EQ(send(store, switch_a, name, "hello", sha_hello, changed), pc_saves::status_e::ok);
+  // A version put by hand has no digest yet: it is computed.
+  const auto vdir = store.client_dir(switch_a) / ".versions" / "saves" / "snes" / name;
+  std::ofstream(vdir / ("20000101-000000-00000000-" + name), std::ios::binary) << "hello";
+  std::vector<pc_saves::version_t> versions;
+  ASSERT_EQ(store.versions(switch_a, "saves", "snes", name, versions), pc_saves::status_e::ok);
+  ASSERT_EQ(versions.size(), 2u);
+  EXPECT_EQ(versions[0].sha256, sha_abc);
+  EXPECT_EQ(versions[1].sha256, sha_hello);
+  std::string data;
+  std::uint64_t total = 0;
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", name, versions[0].id, 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data, "abc");
+  // A version of a 200-byte name has a longer name than a path component may have: it is still a valid id.
+  EXPECT_EQ(store.read(switch_a, "saves", "snes", name, "20260101-000000-00000000-" + std::string(200, 'n'), 0, data, total), pc_saves::status_e::not_found);
+  EXPECT_EQ(store.read(switch_a, "saves", "snes", name, "a/b", 0, data, total), pc_saves::status_e::bad_request);
+}
+
+TEST_F(PcSavesTest, OldIncomingFilesAreDropped) {
+  pc_saves::store_t store(dir);
+  const auto incoming = store.client_dir(switch_a) / ".incoming";
+  fs::create_directories(incoming);
+  std::ofstream(incoming / "old.part", std::ios::binary) << "x";
+  std::ofstream(incoming / "new.part", std::ios::binary) << "x";
+  fs::last_write_time(incoming / "old.part", fs::file_time_type::clock::now() - std::chrono::hours(25));
+  std::uint64_t received = 0;
+  ASSERT_EQ(store.put(switch_a, "saves", "snes", "game.srm", 0, "abc", received), pc_saves::status_e::ok);
+  EXPECT_FALSE(fs::exists(incoming / "old.part"));
+  EXPECT_TRUE(fs::exists(incoming / "new.part"));
 }
 
 TEST_F(PcSavesTest, ChunksCommitAndList) {

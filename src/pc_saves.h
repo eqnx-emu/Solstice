@@ -21,6 +21,7 @@ namespace pc_saves {
   constexpr std::size_t max_chunk = 1024 * 1024;  ///< Largest body of one put, in bytes.
   constexpr std::uint64_t max_file = 64ull * 1024 * 1024;  ///< Largest file kept, in bytes.
   constexpr int kept_versions = 10;  ///< Previous versions kept for each file.
+  constexpr std::size_t max_component = 200;  ///< Longest component of a path, in bytes.
 
   /**
    * @brief Outcome of a store operation, mapped to an HTTP status by the caller.
@@ -69,6 +70,7 @@ namespace pc_saves {
   struct version_t {
     std::string id;  ///< Name of the version, sortable by time.
     std::uint64_t size = 0;  ///< Bytes.
+    std::string sha256;  ///< Lowercase hex; empty when the version can't be read.
   };
 
   /**
@@ -88,8 +90,10 @@ namespace pc_saves {
 
   /**
    * @brief Check a relative file path sent by a client.
-   * @details Well-formed UTF-8 with components separated by `/`. None is empty, `.`, `..`, a Windows device name or has `\`, `:`,
-   * a control character or one of `<>"|?*`. At most 8 components and 512 bytes.
+   * @details Well-formed UTF-8 with components separated by `/`. None is empty, `.`, `..`, a Windows device name
+   * (`CON`, `PRN`, `AUX`, `NUL`, `COM0`-`COM9`, `LPT0`-`LPT9`, with any extension, in any case), ends with a space
+   * or `.` or has `\`, `:`, a control character or one of `<>"|?*`. At most 8 components of max_component bytes
+   * and 512 bytes in all.
    */
   bool valid_path(std::string_view path);
 
@@ -100,7 +104,7 @@ namespace pc_saves {
 
   /**
    * @brief Turn a client name into a folder name: letters, digits, space, `-`, `_` and `.` are kept, the rest
-   * becomes `_`, and an empty result becomes `Switch`.
+   * becomes `_`, a Windows device name gets a `_` in front, and an empty result becomes `Switch`.
    */
   std::string folder_name(std::string_view name);
 
@@ -161,7 +165,7 @@ namespace pc_saves {
     status_e commit(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::uint64_t size, std::string_view sha256, std::int64_t mtime, bool &changed);
 
     /**
-     * @brief Previous versions of a file, newest first.
+     * @brief Previous versions of a file, newest first, with their SHA-256.
      */
     status_e versions(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::vector<version_t> &out);
 

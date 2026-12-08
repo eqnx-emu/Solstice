@@ -29,9 +29,10 @@ namespace pc_saves {
     using json = nlohmann::json;
 
     constexpr auto devices_file = "devices.json"sv;  // certificate fingerprint (older: uuid) -> folder name
-    constexpr auto index_file = ".index.json"sv;  // "kind/console/path" -> size, mtime, sha256, ftime
+    constexpr auto index_file = ".index.json"sv;  // "kind/console/path" -> size, mtime, sha256, ftime; "kind/console/path\n" -> sha256 of each version
     constexpr auto versions_dir = ".versions"sv;
     constexpr auto incoming_dir = ".incoming"sv;
+    constexpr auto stale_incoming = std::chrono::hours(24);  // a file that was never committed
 
     fs::path utf8_path(std::string_view text) {
       return fs::path(std::u8string(text.begin(), text.end()));
@@ -99,9 +100,67 @@ namespace pc_saves {
       return sha256_hex(key, 16) + ".part";
     }
 
+    // A Windows device name, with any extension and in any case: the file would be the device.
+    bool reserved_name(std::string_view part) {
+      std::string stem(part.substr(0, part.find('.')));
+      while (!stem.empty() && stem.back() == ' ') {
+        stem.pop_back();
+      }
+      std::ranges::transform(stem, stem.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+      });
+      static constexpr std::array devices {"CON"sv, "PRN"sv, "AUX"sv, "NUL"sv, "CONIN$"sv, "CONOUT$"sv};
+      const bool numbered = stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && std::isdigit(static_cast<unsigned char>(stem[3]));
+      return numbered || std::ranges::find(devices, stem) != devices.end();
+    }
+
+    bool valid_component(std::string_view part, std::size_t max) {
+      if (part.empty() || part == "."sv || part == ".."sv || part.size() > max) {
+        return false;
+      }
+      if (part.back() == ' ' || part.back() == '.') {
+        return false;  // Windows drops them, so two names would meet in one file.
+      }
+      for (const unsigned char c : part) {
+        if (c < 0x20 || c == 0x7F || "\\:<>\"|?*"sv.find(static_cast<char>(c)) != std::string_view::npos) {
+          return false;
+        }
+      }
+      return !reserved_name(part);
+    }
+
     // A folder name the store made: one component, not hidden.
     bool valid_folder(std::string_view folder) {
       return !folder.starts_with('.') && folder.find('/') == std::string_view::npos && valid_path(folder);
+    }
+
+    // A version name: one component, longer than a path's by its date and digest.
+    bool valid_version(std::string_view version) {
+      return version.find('/') == std::string_view::npos && valid_utf8(version) && valid_component(version, 255);
+    }
+
+    // Drop the received bytes of files that were never committed.
+    void sweep_incoming(const fs::path &dir) {
+      const auto oldest = fs::file_time_type::clock::now() - stale_incoming;
+      std::error_code ec;
+      for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code file_ec;
+        if (it->path().extension() == ".part" && it->is_regular_file(file_ec) && it->last_write_time(file_ec) < oldest && !file_ec) {
+          fs::remove(it->path(), file_ec);
+        }
+      }
+    }
+
+    // SHA-256 of the current file, from the index when the file did not change since.
+    std::string current_sha256(const json &index, const std::string &key, const fs::path &file) {
+      std::error_code ec;
+      const auto size = fs::file_size(file, ec);
+      if (const auto it = index.find(key); !ec && it != index.end() && it->is_object() && it->value("size", std::uint64_t {0}) == size && it->value("ftime", std::int64_t {0}) == file_time(file)) {
+        if (auto sha = it->value("sha256", ""s); valid_sha256(sha)) {
+          return sha;
+        }
+      }
+      return file_sha256(file);
     }
 
     std::string key_of(std::string_view kind, std::string_view console, std::string_view path) {
@@ -187,25 +246,7 @@ namespace pc_saves {
     int components = 0;
     while (true) {
       const auto end = path.find('/');
-      const auto part = path.substr(0, end);
-      if (part.empty() || part == "."sv || part == ".."sv || part.size() > 255 || ++components > 8) {
-        return false;
-      }
-      if (part.back() == ' ' || part.back() == '.') {
-        return false;  // Windows drops them, so two names would meet in one file.
-      }
-      for (const unsigned char c : part) {
-        if (c < 0x20 || c == 0x7F || "\\:<>\"|?*"sv.find(static_cast<char>(c)) != std::string_view::npos) {
-          return false;
-        }
-      }
-      std::string stem(part.substr(0, part.find('.')));
-      std::ranges::transform(stem, stem.begin(), [](unsigned char c) {
-        return static_cast<char>(std::toupper(c));
-      });
-      static constexpr std::array devices {"CON"sv, "PRN"sv, "AUX"sv, "NUL"sv};
-      const bool numbered = stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && std::isdigit(static_cast<unsigned char>(stem[3]));
-      if (numbered || std::ranges::find(devices, stem) != devices.end()) {
+      if (!valid_component(path.substr(0, end), max_component) || ++components > 8) {
         return false;
       }
       if (end == std::string_view::npos) {
@@ -234,8 +275,14 @@ namespace pc_saves {
     }
     if (out.size() > 64) {
       out.resize(64);
+      while (!out.empty() && (out.back() == ' ' || out.back() == '.')) {
+        out.pop_back();
+      }
     }
-    return out.empty() ? "Switch"s : out;
+    if (out.empty()) {
+      return "Switch"s;
+    }
+    return reserved_name(out) ? "_" + out : out;
   }
 
   std::string cert_fingerprint(std::string_view pem) {
@@ -435,7 +482,9 @@ namespace pc_saves {
     const auto part = dir / incoming_name(key_of(kind, console, path));
     std::error_code ec;
     fs::create_directories(dir, ec);
-    if (offset != 0) {
+    if (offset == 0) {
+      sweep_incoming(dir);
+    } else {
       const auto size = fs::file_size(part, ec);
       received = ec ? 0 : size;
       if (received != offset) {
@@ -468,6 +517,7 @@ namespace pc_saves {
     std::error_code ec;
     // An empty file needs no chunk.
     if (size == 0 && !fs::exists(part, ec)) {
+      fs::create_directories(part.parent_path(), ec);
       std::ofstream {part, std::ios::binary};
     }
     const auto got = fs::file_size(part, ec);
@@ -483,7 +533,8 @@ namespace pc_saves {
     const auto index_path = dir / index_file;
     auto index = read_json(index_path);
     const bool exists = fs::is_regular_file(current, ec);
-    if (exists && file_sha256(current) == sha256) {
+    const auto old_sha = exists ? current_sha256(index, key, current) : std::string {};
+    if (exists && old_sha == sha256) {
       fs::remove(part, ec);
     } else {
       fs::create_directories(current.parent_path(), ec);
@@ -491,7 +542,6 @@ namespace pc_saves {
         // The previous file becomes a version: date, start of its digest and its name.
         const auto vdir = dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
         fs::create_directories(vdir, ec);
-        const auto old_sha = file_sha256(current);
         const auto name = path_utf8(current.filename());
         auto target = vdir / utf8_path(std::format("{}-{}-{}", utc_stamp(), old_sha.substr(0, 8), name));
         for (int n = 2; fs::exists(target, ec); ++n) {
@@ -504,6 +554,13 @@ namespace pc_saves {
         auto kept = version_files(vdir);
         for (std::size_t i = kept_versions; i < kept.size(); ++i) {
           fs::remove(kept[i], ec);
+        }
+        if (valid_sha256(old_sha)) {
+          auto &cache = index[key + "\n"];
+          if (!cache.is_object() || !cache["sha256"].is_object()) {
+            cache = {{"sha256", json::object()}};
+          }
+          cache["sha256"][path_utf8(target.filename())] = old_sha;
         }
       }
       fs::rename(part, current, ec);
@@ -528,9 +585,32 @@ namespace pc_saves {
       return status_e::io_error;
     }
     const auto vdir = dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
+    // Digests of the versions, kept in the index under "kind/console/path\n" and computed when missing.
+    const auto index_path = dir / index_file;
+    auto index = read_json(index_path);
+    const auto key = key_of(kind, console, path) + "\n";
+    const auto known = index.contains(key) && index[key].is_object() && index[key].contains("sha256") && index[key]["sha256"].is_object() ? index[key]["sha256"] : json::object();
+    auto shas = json::object();
     for (const auto &file : version_files(vdir)) {
       std::error_code ec;
-      out.push_back({path_utf8(file.filename()), fs::file_size(file, ec)});
+      auto id = path_utf8(file.filename());
+      const auto cached = known.find(id);
+      auto sha = cached != known.end() && cached->is_string() ? cached->get<std::string>() : ""s;
+      if (!valid_sha256(sha)) {
+        sha = file_sha256(file);
+      }
+      if (!sha.empty()) {
+        shas[id] = sha;
+      }
+      out.push_back({std::move(id), fs::file_size(file, ec), std::move(sha)});
+    }
+    if (shas != known) {
+      if (shas.empty()) {
+        index.erase(key);
+      } else {
+        index[key] = {{"sha256", shas}};
+      }
+      write_json(index_path, index);  // Only a cache.
     }
     return status_e::ok;
   }
@@ -538,7 +618,7 @@ namespace pc_saves {
   status_e store_t::read(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::string_view version, std::uint64_t offset, std::string &out, std::uint64_t &total) {
     out.clear();
     total = 0;
-    if (!valid_target(kind, console, path) || (!version.empty() && !valid_path(version)) || version.find('/') != std::string_view::npos) {
+    if (!valid_target(kind, console, path) || (!version.empty() && !valid_version(version))) {
       return status_e::bad_request;
     }
     std::lock_guard lock {mutex_};
