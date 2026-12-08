@@ -5,6 +5,8 @@
 #   are unchanged, and a launcher given on the command line always wins.
 # * Precompiled headers for the standard library and Boost.Log are added to the sunshine and test targets after all
 #   targets exist. See cmake/targets/precompiled_headers.cmake.
+# * The build version definitions only reach the files that use them, so a new version or commit does not change
+#   every compile command. See cmake/targets/version_definitions.cmake.
 #
 include_guard(GLOBAL)
 
@@ -29,8 +31,10 @@ if(SUNSHINE_USE_COMPILER_CACHE AND NOT CMAKE_CXX_COMPILER_LAUNCHER AND NOT CMAKE
     endif()
 endif()
 
+# The targets are created later in the configure step, so these run once the top-level directory is done.
+cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}"
+        CALL include "${CMAKE_SOURCE_DIR}/cmake/targets/version_definitions.cmake")
 if(SUNSHINE_USE_PRECOMPILED_HEADERS)
-    # The targets are created later in the configure step, so apply the headers once the top-level directory is done.
     cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}"
             CALL include "${CMAKE_SOURCE_DIR}/cmake/targets/precompiled_headers.cmake")
 endif()
