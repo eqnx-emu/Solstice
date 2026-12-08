@@ -12,6 +12,7 @@
 #include <charconv>
 #include <filesystem>
 #include <format>
+#include <map>
 #include <fstream>
 #include <new>
 #include <optional>
@@ -57,6 +58,7 @@
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "pc_saves.h"
 #include "platform/common.h"
 #include "platform/permissions.h"
 #include "process.h"
@@ -1548,6 +1550,112 @@ namespace confighttp {
   }
 
   /**
+   * @brief Get the save backup folders and the paired clients that use them.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * The answer lists each folder with the uuids of the paired clients that use it, and `orphan` when no paired
+   * client does, for example the folder of a Switch that paired again with a new certificate.
+   *
+   * @api_examples{/api/saves/folders|:| GET|:| null}
+   */
+  void getSaveFolders(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    // Fingerprint of each paired client's certificate -> its uuid.
+    std::map<std::string, std::string, std::less<>> uuid_of;
+    for (const auto &client : nvhttp::get_all_clients()) {
+      const auto uuid = client.value("uuid", "");
+      if (const auto id = pc_saves::cert_fingerprint(nvhttp::get_cert_by_uuid(uuid)); !id.empty()) {
+        uuid_of[id] = uuid;
+      }
+    }
+
+    nlohmann::json folders = nlohmann::json::array();
+    for (const auto &folder : pc_saves::store().folders()) {
+      nlohmann::json clients = nlohmann::json::array();
+      for (const auto &id : folder.ids) {
+        if (const auto it = uuid_of.find(id); it != uuid_of.end()) {
+          clients.push_back(it->second);
+        }
+      }
+      const bool orphan = clients.empty();
+      folders.push_back({{"name", folder.name}, {"clients", std::move(clients)}, {"orphan", orphan}});
+    }
+
+    nlohmann::json output_tree;
+    output_tree["folders"] = std::move(folders);
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Give a save backup folder to a paired client.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * The body for the POST request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "uuid": "<uuid of the paired client>",
+   *   "folder": "<folder name from /api/saves/folders>"
+   * }
+   * @endcode
+   *
+   * The folder stops belonging to any other client. The client's previous folder stays on disk.
+   *
+   * @api_examples{/api/saves/adopt|:| POST|:| {"uuid":"<uuid>","folder":"Switch da Sala"}}
+   */
+  void adoptSaveFolder(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const nlohmann::json input_tree = nlohmann::json::parse(ss);
+      const std::string uuid = input_tree.value("uuid", "");
+      const std::string folder = input_tree.value("folder", "");
+      const auto id = pc_saves::cert_fingerprint(nvhttp::get_cert_by_uuid(uuid));
+      if (id.empty()) {
+        bad_request(response, "Unknown client");
+        return;
+      }
+      switch (pc_saves::store().adopt(id, folder)) {
+        case pc_saves::status_e::ok:
+          BOOST_LOG(info) << "Save backups: client "sv << uuid << " adopted folder "sv << folder;
+          send_response(response, nlohmann::json {{"status", true}});
+          return;
+        case pc_saves::status_e::not_found:
+          bad_request(response, "No such folder");
+          return;
+        case pc_saves::status_e::io_error:
+          bad_request(response, "Could not write the folder mapping");
+          return;
+        default:
+          bad_request(response, "Invalid folder");
+          return;
+      }
+    } catch (nlohmann::json::exception &e) {
+      BOOST_LOG(warning) << "Adopt save folder: "sv << e.what();
+      bad_request(response, e.what());
+    }
+  }
+
+  /**
    * @brief Unpair all clients.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2783,6 +2891,8 @@ namespace confighttp {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/saves/folders$"]["GET"] = getSaveFolders;
+    server.resource["^/api/saves/adopt$"]["POST"] = adoptSaveFolder;
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;

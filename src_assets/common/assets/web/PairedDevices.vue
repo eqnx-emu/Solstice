@@ -27,9 +27,24 @@
                  @change="toggleClient(client.uuid, !client.enabled)">
           <label class="form-check-label" :for="'toggle-' + client.uuid">{{ $t(client.enabled ? '_common.enabled' : '_common.disabled') }}</label>
         </div>
+        <select v-if="saveFolders.length" class="form-select form-select-sm w-auto"
+                :aria-label="$t('troubleshooting.saves_folder')"
+                :title="$t('troubleshooting.saves_folder_desc')"
+                :value="folderOf(client.uuid)"
+                @change="adoptFolder(client, $event)">
+          <option value="" disabled>{{ $t('troubleshooting.saves_folder_none') }}</option>
+          <option v-for="folder in saveFolders" :key="folder.name" :value="folder.name">
+            {{ folder.orphan ? $t('troubleshooting.saves_folder_orphan', { name: folder.name }) : folder.name }}
+          </option>
+        </select>
         <button class="btn btn-sx" @click="unpairSingle(client.uuid)">{{ $t('pin.remove') }}</button>
       </li>
     </ul>
+    <p class="sx-panel-body sx-hint mb-0" v-if="clients.length && saveFolders.length">{{ $t('troubleshooting.saves_folder_desc') }}</p>
+    <div class="sx-panel-body" v-if="adoptStatus !== null">
+      <div class="alert alert-success mb-0" v-if="adoptStatus === true">{{ $t('troubleshooting.saves_folder_adopted') }}</div>
+      <div class="alert alert-danger mb-0" v-else>{{ $t('troubleshooting.saves_folder_error') }}</div>
+    </div>
     <p v-else class="sx-panel-body sx-hint">{{ $t('troubleshooting.unpair_single_no_devices') }}</p>
   </section>
 </template>
@@ -47,10 +62,13 @@ export default {
       showApplyMessage: false,
       unpairAllPressed: false,
       unpairAllStatus: null,
+      saveFolders: [],
+      adoptStatus: null,
     }
   },
   mounted() {
     this.refreshClients()
+    this.refreshFolders()
   },
   methods: {
     /** Reload the paired client list. Call after a new device pairs. */
@@ -67,6 +85,44 @@ export default {
           }
         })
         .catch(error => console.error('Failed to load paired clients', error))
+    },
+    /** Reload the save backup folders and which paired client uses each. */
+    refreshFolders() {
+      return fetch('./api/saves/folders')
+        .then(response => response.json())
+        .then(response => {
+          this.saveFolders = response.status === true && Array.isArray(response.folders) ? response.folders : []
+        })
+        .catch(error => console.error('Failed to load save folders', error))
+    },
+    folderOf(uuid) {
+      const folder = this.saveFolders.find(f => f.clients.includes(uuid))
+      return folder ? folder.name : ''
+    },
+    /** Give a client the save backups of another folder, for a Switch that paired with a new certificate. */
+    adoptFolder(client, event) {
+      const folder = event.target.value
+      const current = this.folderOf(client.uuid)
+      if (!folder || folder === current) {
+        return
+      }
+      const owned = this.saveFolders.find(f => f.name === folder && !f.orphan)
+      if (!window.confirm(this.$t(owned ? 'troubleshooting.saves_folder_confirm_taken' : 'troubleshooting.saves_folder_confirm', { name: folder }))) {
+        event.target.value = current
+        return
+      }
+      apiFetch('./api/saves/adopt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uuid: client.uuid, folder }),
+      })
+        .then(r => r.json())
+        .then(r => { this.adoptStatus = r.status === true })
+        .catch(() => { this.adoptStatus = false })
+        .finally(() => {
+          setTimeout(() => { this.adoptStatus = null }, 5000)
+          this.refreshFolders()
+        })
     },
     unpairAll() {
       this.unpairAllPressed = true

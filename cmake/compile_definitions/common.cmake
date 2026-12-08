@@ -189,6 +189,8 @@ set(SUNSHINE_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/process.cpp"
         "${CMAKE_SOURCE_DIR}/src/process.h"
         "${CMAKE_SOURCE_DIR}/src/process_gamepad.h"
+        "${CMAKE_SOURCE_DIR}/src/pc_saves.cpp"
+        "${CMAKE_SOURCE_DIR}/src/pc_saves.h"
         "${CMAKE_SOURCE_DIR}/src/speedtest.cpp"
         "${CMAKE_SOURCE_DIR}/src/speedtest.h"
         "${CMAKE_SOURCE_DIR}/src/steam_library.cpp"
