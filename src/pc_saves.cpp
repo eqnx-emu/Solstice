@@ -1,0 +1,431 @@
+/**
+ * @file src/pc_saves.cpp
+ * @brief Definitions for the save backups that Equinox clients keep on this PC.
+ */
+// standard includes
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <chrono>
+#include <ctime>
+#include <format>
+#include <fstream>
+
+// lib includes
+#include <nlohmann/json.hpp>
+#include <openssl/evp.h>
+
+// local includes
+#include "config.h"
+#include "pc_saves.h"
+
+using namespace std::literals;
+namespace fs = std::filesystem;
+
+namespace pc_saves {
+  namespace {
+    using json = nlohmann::json;
+
+    constexpr auto devices_file = "devices.json"sv;  // uuid -> folder name
+    constexpr auto index_file = ".index.json"sv;  // "kind/console/path" -> size, mtime, sha256, ftime
+    constexpr auto versions_dir = ".versions"sv;
+    constexpr auto incoming_dir = ".incoming"sv;
+
+    fs::path utf8_path(std::string_view text) {
+      return fs::path(std::u8string(text.begin(), text.end()));
+    }
+
+    std::string path_utf8(const fs::path &path) {
+      const auto text = path.generic_u8string();
+      return std::string(text.begin(), text.end());
+    }
+
+    json read_json(const fs::path &file) {
+      std::ifstream in(file, std::ios::binary);
+      if (!in) {
+        return json::object();
+      }
+      auto value = json::parse(in, nullptr, false);
+      return value.is_object() ? value : json::object();
+    }
+
+    bool write_json(const fs::path &file, const json &value) {
+      std::error_code ec;
+      fs::create_directories(file.parent_path(), ec);
+      const auto temp = fs::path(file).concat(".tmp");
+      {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+          return false;
+        }
+        out << value.dump(1);
+        if (!out.flush()) {
+          return false;
+        }
+      }
+      fs::rename(temp, file, ec);
+      return !ec;
+    }
+
+    std::int64_t file_time(const fs::path &file) {
+      std::error_code ec;
+      const auto time = fs::last_write_time(file, ec);
+      return ec ? 0 : static_cast<std::int64_t>(time.time_since_epoch().count());
+    }
+
+    std::string hex(const unsigned char *data, std::size_t size) {
+      static constexpr auto digits = "0123456789abcdef"sv;
+      std::string out;
+      out.reserve(size * 2);
+      for (std::size_t i = 0; i < size; ++i) {
+        out += digits[data[i] >> 4];
+        out += digits[data[i] & 0xF];
+      }
+      return out;
+    }
+
+    // Name of the bytes received for one file, the same for every chunk.
+    std::string incoming_name(std::string_view key) {
+      std::array<unsigned char, EVP_MAX_MD_SIZE> digest {};
+      unsigned int size = 0;
+      EVP_Digest(key.data(), key.size(), digest.data(), &size, EVP_sha256(), nullptr);
+      return hex(digest.data(), std::min<unsigned int>(size, 16)) + ".part";
+    }
+
+    std::string key_of(std::string_view kind, std::string_view console, std::string_view path) {
+      return std::format("{}/{}/{}", kind, console, path);
+    }
+
+    bool valid_target(std::string_view kind, std::string_view console, std::string_view path) {
+      return valid_kind(kind) && valid_console(console) && valid_path(path);
+    }
+
+    // Versions of a file, newest first.
+    std::vector<fs::path> version_files(const fs::path &dir) {
+      std::vector<fs::path> files;
+      std::error_code ec;
+      for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_regular_file(ec)) {
+          files.push_back(it->path());
+        }
+      }
+      std::ranges::sort(files, std::greater<>());
+      return files;
+    }
+
+    std::string utc_stamp() {
+      const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+      return std::format("{:%Y%m%d-%H%M%S}", now);
+    }
+  }  // namespace
+
+  bool valid_kind(std::string_view kind) {
+    return kind == "saves"sv || kind == "states"sv;
+  }
+
+  bool valid_console(std::string_view console) {
+    return !console.empty() && console.size() <= 32 && std::ranges::all_of(console, [](unsigned char c) {
+             return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+           });
+  }
+
+  bool valid_path(std::string_view path) {
+    if (path.empty() || path.size() > 512) {
+      return false;
+    }
+    int components = 0;
+    while (true) {
+      const auto end = path.find('/');
+      const auto part = path.substr(0, end);
+      if (part.empty() || part == "."sv || part == ".."sv || part.size() > 255 || ++components > 8) {
+        return false;
+      }
+      if (part.back() == ' ' || part.back() == '.') {
+        return false;  // Windows drops them, so two names would meet in one file.
+      }
+      for (const unsigned char c : part) {
+        if (c < 0x20 || c == 0x7F || "\\:<>\"|?*"sv.find(static_cast<char>(c)) != std::string_view::npos) {
+          return false;
+        }
+      }
+      std::string stem(part.substr(0, part.find('.')));
+      std::ranges::transform(stem, stem.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+      });
+      static constexpr std::array devices {"CON"sv, "PRN"sv, "AUX"sv, "NUL"sv};
+      const bool numbered = stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && std::isdigit(static_cast<unsigned char>(stem[3]));
+      if (numbered || std::ranges::find(devices, stem) != devices.end()) {
+        return false;
+      }
+      if (end == std::string_view::npos) {
+        return true;
+      }
+      path.remove_prefix(end + 1);
+    }
+  }
+
+  bool valid_sha256(std::string_view sha256) {
+    return sha256.size() == 64 && std::ranges::all_of(sha256, [](unsigned char c) {
+             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+  }
+
+  std::string folder_name(std::string_view name) {
+    std::string out;
+    for (const unsigned char c : name) {
+      out += std::isalnum(c) || c == ' ' || c == '-' || c == '_' || c == '.' ? static_cast<char>(c) : '_';
+    }
+    while (!out.empty() && (out.back() == ' ' || out.back() == '.')) {
+      out.pop_back();
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '.')) {
+      out.erase(out.begin());
+    }
+    if (out.size() > 64) {
+      out.resize(64);
+    }
+    return out.empty() ? "Switch"s : out;
+  }
+
+  std::string file_sha256(const fs::path &file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+      return {};
+    }
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    if (!ctx || !EVP_DigestInit_ex(ctx, EVP_sha256(), nullptr)) {
+      EVP_MD_CTX_free(ctx);
+      return {};
+    }
+    std::vector<char> buffer(64 * 1024);
+    bool ok = true;
+    while (in) {
+      in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      if (const auto got = in.gcount(); got > 0 && !EVP_DigestUpdate(ctx, buffer.data(), static_cast<std::size_t>(got))) {
+        ok = false;
+        break;
+      }
+    }
+    std::array<unsigned char, EVP_MAX_MD_SIZE> digest {};
+    unsigned int size = 0;
+    ok = ok && in.eof() && EVP_DigestFinal_ex(ctx, digest.data(), &size);
+    EVP_MD_CTX_free(ctx);
+    return ok ? hex(digest.data(), size) : std::string {};
+  }
+
+  store_t::store_t(fs::path root):
+      root_(std::move(root)) {
+  }
+
+  fs::path store_t::client_dir(const client_t &client) {
+    std::lock_guard lock {mutex_};
+    return client_dir_locked(client);
+  }
+
+  fs::path store_t::client_dir_locked(const client_t &client) {
+    const auto devices_path = root_ / devices_file;
+    auto devices = read_json(devices_path);
+    if (const auto it = devices.find(client.uuid); it != devices.end() && it->is_string()) {
+      return root_ / utf8_path(it->get<std::string>());
+    }
+    // A new client: its name, with a number when another client took it.
+    const auto base = folder_name(client.name);
+    auto folder = base;
+    for (int n = 2;; ++n) {
+      const bool taken = std::ranges::any_of(devices.items(), [&folder](const auto &item) {
+        return item.value().is_string() && item.value().template get<std::string>() == folder;
+      });
+      std::error_code ec;
+      if (!taken && !fs::exists(root_ / utf8_path(folder), ec)) {
+        break;
+      }
+      folder = std::format("{} ({})", base, n);
+    }
+    devices[client.uuid] = folder;
+    write_json(devices_path, devices);
+    return root_ / utf8_path(folder);
+  }
+
+  status_e store_t::list(const client_t &client, std::string_view kind, std::string_view console, std::vector<file_t> &out) {
+    out.clear();
+    if (!valid_kind(kind) || !valid_console(console)) {
+      return status_e::bad_request;
+    }
+    std::lock_guard lock {mutex_};
+    const auto dir = client_dir_locked(client);
+    const auto base = dir / utf8_path(kind) / utf8_path(console);
+    const auto index_path = dir / index_file;
+    auto index = read_json(index_path);
+    bool index_changed = false;
+
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+      if (!it->is_regular_file(ec)) {
+        continue;
+      }
+      const auto relative = path_utf8(fs::relative(it->path(), base, ec));
+      if (ec || !valid_path(relative)) {
+        ec.clear();
+        continue;
+      }
+      file_t file;
+      file.path = relative;
+      file.size = it->file_size(ec);
+      const auto key = key_of(kind, console, relative);
+      const auto ftime = file_time(it->path());
+      auto &entry = index[key];
+      // Someone may have put or changed the file by hand: its digest is computed again.
+      if (!entry.is_object() || entry.value("size", std::uint64_t {0}) != file.size || entry.value("ftime", std::int64_t {0}) != ftime || !valid_sha256(entry.value("sha256", ""s))) {
+        entry = {{"size", file.size}, {"mtime", entry.is_object() ? entry.value("mtime", std::int64_t {0}) : 0}, {"sha256", file_sha256(it->path())}, {"ftime", ftime}};
+        index_changed = true;
+      }
+      file.mtime = entry.value("mtime", std::int64_t {0});
+      file.sha256 = entry.value("sha256", ""s);
+      file.versions = static_cast<int>(version_files(dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(relative)).size());
+      out.push_back(std::move(file));
+    }
+    if (index_changed) {
+      write_json(index_path, index);
+    }
+    std::ranges::sort(out, {}, &file_t::path);
+    return status_e::ok;
+  }
+
+  status_e store_t::put(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::uint64_t offset, std::string_view chunk, std::uint64_t &received) {
+    received = 0;
+    if (!valid_target(kind, console, path)) {
+      return status_e::bad_request;
+    }
+    if (chunk.size() > max_chunk || offset + chunk.size() > max_file) {
+      return status_e::too_large;
+    }
+    std::lock_guard lock {mutex_};
+    const auto dir = client_dir_locked(client) / incoming_dir;
+    const auto part = dir / incoming_name(key_of(kind, console, path));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (offset != 0) {
+      const auto size = fs::file_size(part, ec);
+      received = ec ? 0 : size;
+      if (received != offset) {
+        return status_e::out_of_order;
+      }
+    }
+    std::ofstream out(part, std::ios::binary | (offset == 0 ? std::ios::trunc : std::ios::app));
+    if (!out || !out.write(chunk.data(), static_cast<std::streamsize>(chunk.size())) || !out.flush()) {
+      return status_e::io_error;
+    }
+    received = offset + chunk.size();
+    return status_e::ok;
+  }
+
+  status_e store_t::commit(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::uint64_t size, std::string_view sha256, std::int64_t mtime, bool &changed) {
+    changed = false;
+    if (!valid_target(kind, console, path) || !valid_sha256(sha256)) {
+      return status_e::bad_request;
+    }
+    if (size > max_file) {
+      return status_e::too_large;
+    }
+    std::lock_guard lock {mutex_};
+    const auto dir = client_dir_locked(client);
+    const auto key = key_of(kind, console, path);
+    const auto part = dir / incoming_dir / incoming_name(key);
+    std::error_code ec;
+    // An empty file needs no chunk.
+    if (size == 0 && !fs::exists(part, ec)) {
+      std::ofstream {part, std::ios::binary};
+    }
+    const auto got = fs::file_size(part, ec);
+    if (ec) {
+      return status_e::not_found;
+    }
+    if (got != size || file_sha256(part) != sha256) {
+      fs::remove(part, ec);
+      return status_e::mismatch;
+    }
+
+    const auto current = dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
+    const auto index_path = dir / index_file;
+    auto index = read_json(index_path);
+    const bool exists = fs::is_regular_file(current, ec);
+    if (exists && file_sha256(current) == sha256) {
+      fs::remove(part, ec);
+    } else {
+      fs::create_directories(current.parent_path(), ec);
+      if (exists) {
+        // The previous file becomes a version: date, start of its digest and its name.
+        const auto vdir = dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
+        fs::create_directories(vdir, ec);
+        const auto old_sha = file_sha256(current);
+        const auto name = path_utf8(current.filename());
+        auto target = vdir / utf8_path(std::format("{}-{}-{}", utc_stamp(), old_sha.substr(0, 8), name));
+        for (int n = 2; fs::exists(target, ec); ++n) {
+          target = vdir / utf8_path(std::format("{}-{}-{}-{}", utc_stamp(), old_sha.substr(0, 8), n, name));
+        }
+        fs::rename(current, target, ec);
+        if (ec) {
+          return status_e::io_error;
+        }
+        auto kept = version_files(vdir);
+        for (std::size_t i = kept_versions; i < kept.size(); ++i) {
+          fs::remove(kept[i], ec);
+        }
+      }
+      fs::rename(part, current, ec);
+      if (ec) {
+        return status_e::io_error;
+      }
+      changed = true;
+    }
+    index[key] = {{"size", size}, {"mtime", mtime}, {"sha256", std::string(sha256)}, {"ftime", file_time(current)}};
+    write_json(index_path, index);
+    return status_e::ok;
+  }
+
+  status_e store_t::versions(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::vector<version_t> &out) {
+    out.clear();
+    if (!valid_target(kind, console, path)) {
+      return status_e::bad_request;
+    }
+    std::lock_guard lock {mutex_};
+    const auto vdir = client_dir_locked(client) / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
+    for (const auto &file : version_files(vdir)) {
+      std::error_code ec;
+      out.push_back({path_utf8(file.filename()), fs::file_size(file, ec)});
+    }
+    return status_e::ok;
+  }
+
+  status_e store_t::read(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::string_view version, std::uint64_t offset, std::string &out, std::uint64_t &total) {
+    out.clear();
+    total = 0;
+    if (!valid_target(kind, console, path) || (!version.empty() && !valid_path(version)) || version.find('/') != std::string_view::npos) {
+      return status_e::bad_request;
+    }
+    std::lock_guard lock {mutex_};
+    const auto dir = client_dir_locked(client);
+    const auto file = version.empty() ? dir / utf8_path(kind) / utf8_path(console) / utf8_path(path) : dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path) / utf8_path(version);
+    std::error_code ec;
+    total = fs::file_size(file, ec);
+    if (ec || !fs::is_regular_file(file, ec)) {
+      total = 0;
+      return status_e::not_found;
+    }
+    if (offset > total) {
+      return status_e::bad_request;
+    }
+    std::ifstream in(file, std::ios::binary);
+    out.resize(static_cast<std::size_t>(std::min<std::uint64_t>(max_chunk, total - offset)));
+    if (!in || !in.seekg(static_cast<std::streamoff>(offset)) || !in.read(out.data(), static_cast<std::streamsize>(out.size()))) {
+      out.clear();
+      return status_e::io_error;
+    }
+    return status_e::ok;
+  }
+
+  store_t &store() {
+    static store_t instance(fs::path(config::sunshine.config_file).parent_path() / "saves");
+    return instance;
+  }
+}  // namespace pc_saves

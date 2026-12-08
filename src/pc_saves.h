@@ -1,0 +1,162 @@
+/**
+ * @file src/pc_saves.h
+ * @brief Declarations for the save backups that Equinox clients keep on this PC.
+ * @details Each paired client has its own folder, found by the uuid of its certificate. The client's name is only
+ * used to name the folder the first time; a renamed client keeps its folder. A file is sent in chunks of at most
+ * max_chunk bytes and committed with its SHA-256. The client always wins: a commit makes its file the current one
+ * and moves the previous one into `.versions`, which keeps the newest kept_versions of each file.
+ */
+#pragma once
+
+// standard includes
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pc_saves {
+  constexpr std::size_t max_chunk = 1024 * 1024;  ///< Largest body of one put, in bytes.
+  constexpr std::uint64_t max_file = 64ull * 1024 * 1024;  ///< Largest file kept, in bytes.
+  constexpr int kept_versions = 10;  ///< Previous versions kept for each file.
+
+  /**
+   * @brief Outcome of a store operation, mapped to an HTTP status by the caller.
+   */
+  enum class status_e {
+    ok,  ///< Done.
+    bad_request,  ///< A parameter is not valid (kind, console, path, size or digest).
+    not_found,  ///< No such file or version.
+    out_of_order,  ///< A chunk does not start where the received bytes end.
+    too_large,  ///< The chunk or the file is larger than allowed.
+    mismatch,  ///< The committed bytes do not have the size or the SHA-256 that the client announced.
+    io_error  ///< The disk refused a read or a write.
+  };
+
+  /**
+   * @brief Paired client that owns a folder.
+   */
+  struct client_t {
+    std::string uuid;  ///< Uuid of the client's certificate.
+    std::string name;  ///< Name the client paired with, only for the folder's first name.
+  };
+
+  /**
+   * @brief Current file of a console.
+   */
+  struct file_t {
+    std::string path;  ///< Relative to the console folder, with `/`.
+    std::uint64_t size = 0;  ///< Bytes.
+    std::int64_t mtime = 0;  ///< Modification time the client gave on commit, Unix seconds; 0 when unknown.
+    std::string sha256;  ///< Lowercase hex.
+    int versions = 0;  ///< Previous versions kept.
+  };
+
+  /**
+   * @brief Previous version of a file.
+   */
+  struct version_t {
+    std::string id;  ///< Name of the version, sortable by time.
+    std::uint64_t size = 0;  ///< Bytes.
+  };
+
+  /**
+   * @brief Check a kind of folder: `saves` or `states`.
+   */
+  bool valid_kind(std::string_view kind);
+
+  /**
+   * @brief Check a console slug: 1 to 32 characters among `a-z`, `0-9` and `-`.
+   */
+  bool valid_console(std::string_view console);
+
+  /**
+   * @brief Check a relative file path sent by a client.
+   * @details Components are separated by `/`. None is empty, `.`, `..`, a Windows device name or has `\`, `:`,
+   * a control character or one of `<>"|?*`. At most 8 components and 512 bytes.
+   */
+  bool valid_path(std::string_view path);
+
+  /**
+   * @brief Check a SHA-256 written as 64 lowercase hex digits.
+   */
+  bool valid_sha256(std::string_view sha256);
+
+  /**
+   * @brief Turn a client name into a folder name: letters, digits, space, `-`, `_` and `.` are kept, the rest
+   * becomes `_`, and an empty result becomes `Switch`.
+   */
+  std::string folder_name(std::string_view name);
+
+  /**
+   * @brief Save backups of the paired clients under one root folder.
+   * @details Thread-safe.
+   */
+  class store_t {
+  public:
+    explicit store_t(std::filesystem::path root);
+
+    /**
+     * @brief Folder of a client, created and remembered on first use.
+     */
+    std::filesystem::path client_dir(const client_t &client);
+
+    /**
+     * @brief Current files of a console, sorted by path.
+     */
+    status_e list(const client_t &client, std::string_view kind, std::string_view console, std::vector<file_t> &out);
+
+    /**
+     * @brief Receive a chunk of a file.
+     * @details `offset` 0 starts the file over; any other offset must equal the bytes received so far.
+     *
+     * @param received Bytes received so far, also when the chunk is refused as out_of_order.
+     */
+    status_e put(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::uint64_t offset, std::string_view chunk, std::uint64_t &received);
+
+    /**
+     * @brief Make the received bytes the current file.
+     * @details The previous file, when its content differs, becomes a version. A file equal to the current one
+     * only updates its modification time.
+     *
+     * @param changed False when the content was the same as the current file.
+     */
+    status_e commit(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::uint64_t size, std::string_view sha256, std::int64_t mtime, bool &changed);
+
+    /**
+     * @brief Previous versions of a file, newest first.
+     */
+    status_e versions(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::vector<version_t> &out);
+
+    /**
+     * @brief Read up to max_chunk bytes of the current file, or of a version when `version` is not empty.
+     *
+     * @param total Size of the whole file.
+     */
+    status_e read(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::string_view version, std::uint64_t offset, std::string &out, std::uint64_t &total);
+
+    /**
+     * @brief Root folder.
+     */
+    const std::filesystem::path &root() const {
+      return root_;
+    }
+
+  private:
+    std::filesystem::path client_dir_locked(const client_t &client);
+
+    std::filesystem::path root_;
+    std::mutex mutex_;
+  };
+
+  /**
+   * @brief The store of this PC, in the `saves` folder next to the configuration.
+   */
+  store_t &store();
+
+  /**
+   * @brief SHA-256 of a file in lowercase hex, empty when it can't be read.
+   */
+  std::string file_sha256(const std::filesystem::path &file);
+}  // namespace pc_saves

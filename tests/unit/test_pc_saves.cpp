@@ -1,0 +1,261 @@
+/**
+ * @file tests/unit/test_pc_saves.cpp
+ * @brief Test src/pc_saves.* functions.
+ */
+// test includes
+#include "../tests_common.h"
+
+// standard includes
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <string>
+#include <vector>
+
+// local includes
+#include <src/pc_saves.h>
+
+namespace fs = std::filesystem;
+using namespace std::literals;
+
+namespace {
+  // SHA-256 of "abc" and of "hello".
+  constexpr auto sha_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"sv;
+  constexpr auto sha_hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"sv;
+
+  class PcSavesTest: public ::testing::Test {
+  protected:
+    fs::path dir;
+    pc_saves::client_t switch_a {"uuid-a", "Switch da Sala"};
+
+    void SetUp() override {
+      dir = fs::temp_directory_path() / "sunshine_test_pc_saves";  // NOSONAR(cpp:S5443): safe for tests
+      fs::remove_all(dir);
+      fs::create_directories(dir);
+    }
+
+    void TearDown() override {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+
+    static std::string read(const fs::path &file) {
+      std::ifstream in(file, std::ios::binary);
+      return {std::istreambuf_iterator<char>(in), {}};
+    }
+
+    // Sends `content` in one chunk and commits it.
+    static pc_saves::status_e send(pc_saves::store_t &store, const pc_saves::client_t &client, std::string_view path, std::string_view content, std::string_view sha, bool &changed) {
+      std::uint64_t received = 0;
+      if (const auto status = store.put(client, "saves", "snes", path, 0, content, received); status != pc_saves::status_e::ok) {
+        return status;
+      }
+      return store.commit(client, "saves", "snes", path, content.size(), sha, 1700000000, changed);
+    }
+  };
+}  // namespace
+
+TEST(PcSavesNames, Kinds) {
+  EXPECT_TRUE(pc_saves::valid_kind("saves"));
+  EXPECT_TRUE(pc_saves::valid_kind("states"));
+  EXPECT_FALSE(pc_saves::valid_kind("roms"));
+  EXPECT_FALSE(pc_saves::valid_kind(""));
+}
+
+TEST(PcSavesNames, Consoles) {
+  EXPECT_TRUE(pc_saves::valid_console("snes"));
+  EXPECT_TRUE(pc_saves::valid_console("game-boy-2"));
+  EXPECT_FALSE(pc_saves::valid_console(""));
+  EXPECT_FALSE(pc_saves::valid_console("SNES"));
+  EXPECT_FALSE(pc_saves::valid_console("../x"));
+  EXPECT_FALSE(pc_saves::valid_console(std::string(33, 'a')));
+}
+
+TEST(PcSavesNames, Paths) {
+  EXPECT_TRUE(pc_saves::valid_path("Chrono Trigger (USA).srm"));
+  EXPECT_TRUE(pc_saves::valid_path("sub/dir/file.sav"));
+  EXPECT_TRUE(pc_saves::valid_path("Pokémon.sav"));
+  EXPECT_FALSE(pc_saves::valid_path(""));
+  EXPECT_FALSE(pc_saves::valid_path("../escape.srm"));
+  EXPECT_FALSE(pc_saves::valid_path("a/../b"));
+  EXPECT_FALSE(pc_saves::valid_path("/absolute"));
+  EXPECT_FALSE(pc_saves::valid_path("a//b"));
+  EXPECT_FALSE(pc_saves::valid_path("C:/x"));
+  EXPECT_FALSE(pc_saves::valid_path("a\\b"));
+  EXPECT_FALSE(pc_saves::valid_path("NUL.srm"));
+  EXPECT_FALSE(pc_saves::valid_path("com1"));
+  EXPECT_FALSE(pc_saves::valid_path("trailing."));
+  EXPECT_FALSE(pc_saves::valid_path("a/b/c/d/e/f/g/h/i"));
+  EXPECT_FALSE(pc_saves::valid_path("bad\nname"));
+}
+
+TEST(PcSavesNames, Sha256AndFolders) {
+  EXPECT_TRUE(pc_saves::valid_sha256(sha_abc));
+  EXPECT_FALSE(pc_saves::valid_sha256("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
+  EXPECT_FALSE(pc_saves::valid_sha256("abc"));
+  EXPECT_EQ(pc_saves::folder_name("Switch da Sala"), "Switch da Sala");
+  EXPECT_EQ(pc_saves::folder_name("a/b:c"), "a_b_c");
+  EXPECT_EQ(pc_saves::folder_name(" .. "), "Switch");
+}
+
+TEST_F(PcSavesTest, FileSha256) {
+  std::ofstream(dir / "abc", std::ios::binary) << "abc";
+  EXPECT_EQ(pc_saves::file_sha256(dir / "abc"), sha_abc);
+  EXPECT_EQ(pc_saves::file_sha256(dir / "missing"), "");
+}
+
+TEST_F(PcSavesTest, ClientFolderFollowsUuidNotName) {
+  pc_saves::store_t store(dir);
+  const auto first = store.client_dir(switch_a);
+  EXPECT_EQ(first.filename(), "Switch da Sala");
+  // Renamed: same folder.
+  EXPECT_EQ(store.client_dir({"uuid-a", "Novo Nome"}), first);
+  // Another client with the same name gets its own folder.
+  fs::create_directories(first);
+  EXPECT_EQ(store.client_dir({"uuid-b", "Switch da Sala"}).filename(), "Switch da Sala (2)");
+  // The mapping survives a new store.
+  pc_saves::store_t again(dir);
+  EXPECT_EQ(again.client_dir({"uuid-a", "Outro"}), first);
+}
+
+TEST_F(PcSavesTest, ChunksCommitAndList) {
+  pc_saves::store_t store(dir);
+  std::uint64_t received = 0;
+  ASSERT_EQ(store.put(switch_a, "saves", "snes", "game.srm", 0, "ab", received), pc_saves::status_e::ok);
+  EXPECT_EQ(received, 2u);
+  // A chunk that does not continue the received bytes is refused and says where to go on.
+  EXPECT_EQ(store.put(switch_a, "saves", "snes", "game.srm", 5, "x", received), pc_saves::status_e::out_of_order);
+  EXPECT_EQ(received, 2u);
+  ASSERT_EQ(store.put(switch_a, "saves", "snes", "game.srm", 2, "c", received), pc_saves::status_e::ok);
+  bool changed = false;
+  ASSERT_EQ(store.commit(switch_a, "saves", "snes", "game.srm", 3, sha_abc, 1700000000, changed), pc_saves::status_e::ok);
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(read(store.client_dir(switch_a) / "saves" / "snes" / "game.srm"), "abc");
+
+  std::vector<pc_saves::file_t> files;
+  ASSERT_EQ(store.list(switch_a, "saves", "snes", files), pc_saves::status_e::ok);
+  ASSERT_EQ(files.size(), 1u);
+  EXPECT_EQ(files[0].path, "game.srm");
+  EXPECT_EQ(files[0].size, 3u);
+  EXPECT_EQ(files[0].mtime, 1700000000);
+  EXPECT_EQ(files[0].sha256, sha_abc);
+  EXPECT_EQ(files[0].versions, 0);
+}
+
+TEST_F(PcSavesTest, CommitChecksSizeAndDigest) {
+  pc_saves::store_t store(dir);
+  std::uint64_t received = 0;
+  ASSERT_EQ(store.put(switch_a, "saves", "snes", "game.srm", 0, "abc", received), pc_saves::status_e::ok);
+  bool changed = false;
+  EXPECT_EQ(store.commit(switch_a, "saves", "snes", "game.srm", 3, sha_hello, 0, changed), pc_saves::status_e::mismatch);
+  // The bad bytes are dropped: nothing to commit anymore.
+  EXPECT_EQ(store.commit(switch_a, "saves", "snes", "game.srm", 3, sha_abc, 0, changed), pc_saves::status_e::not_found);
+  EXPECT_FALSE(fs::exists(store.client_dir(switch_a) / "saves" / "snes" / "game.srm"));
+}
+
+TEST_F(PcSavesTest, SwitchAlwaysWinsAndOldOnesBecomeVersions) {
+  pc_saves::store_t store(dir);
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  // Someone edits the PC copy by hand: the Switch still wins, and the edit is kept as a version.
+  std::ofstream(store.client_dir(switch_a) / "saves" / "snes" / "game.srm", std::ios::binary | std::ios::trunc) << "edited";
+  ASSERT_EQ(send(store, switch_a, "game.srm", "hello", sha_hello, changed), pc_saves::status_e::ok);
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(read(store.client_dir(switch_a) / "saves" / "snes" / "game.srm"), "hello");
+
+  std::vector<pc_saves::version_t> versions;
+  ASSERT_EQ(store.versions(switch_a, "saves", "snes", "game.srm", versions), pc_saves::status_e::ok);
+  ASSERT_EQ(versions.size(), 1u);
+  EXPECT_EQ(versions[0].size, 6u);
+  EXPECT_TRUE(versions[0].id.ends_with("-game.srm"));
+
+  std::string data;
+  std::uint64_t total = 0;
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", "game.srm", versions[0].id, 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data, "edited");
+  EXPECT_EQ(total, 6u);
+}
+
+TEST_F(PcSavesTest, SameContentMakesNoVersion) {
+  pc_saves::store_t store(dir);
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  EXPECT_FALSE(changed);
+  std::vector<pc_saves::version_t> versions;
+  ASSERT_EQ(store.versions(switch_a, "saves", "snes", "game.srm", versions), pc_saves::status_e::ok);
+  EXPECT_TRUE(versions.empty());
+}
+
+TEST_F(PcSavesTest, KeepsTheNewestTenVersions) {
+  pc_saves::store_t store(dir);
+  const auto vdir = store.client_dir(switch_a) / ".versions" / "saves" / "snes" / "game.srm";
+  fs::create_directories(vdir);
+  // Twelve older versions, oldest first.
+  for (int i = 0; i < 12; ++i) {
+    std::ofstream(vdir / std::format("2020010{}-0000{:02}-00000000-game.srm", i / 10, i), std::ios::binary) << i;
+  }
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  ASSERT_EQ(send(store, switch_a, "game.srm", "hello", sha_hello, changed), pc_saves::status_e::ok);
+  std::vector<pc_saves::version_t> versions;
+  ASSERT_EQ(store.versions(switch_a, "saves", "snes", "game.srm", versions), pc_saves::status_e::ok);
+  ASSERT_EQ(versions.size(), static_cast<std::size_t>(pc_saves::kept_versions));
+  // The newest is the "abc" that "hello" replaced.
+  std::string data;
+  std::uint64_t total = 0;
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", "game.srm", versions[0].id, 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data, "abc");
+}
+
+TEST_F(PcSavesTest, ClientsDoNotSeeEachOther) {
+  pc_saves::store_t store(dir);
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  std::vector<pc_saves::file_t> files;
+  ASSERT_EQ(store.list({"uuid-b", "Outro"}, "saves", "snes", files), pc_saves::status_e::ok);
+  EXPECT_TRUE(files.empty());
+  std::string data;
+  std::uint64_t total = 0;
+  EXPECT_EQ(store.read({"uuid-b", "Outro"}, "saves", "snes", "game.srm", "", 0, data, total), pc_saves::status_e::not_found);
+}
+
+TEST_F(PcSavesTest, LimitsAndBadInput) {
+  pc_saves::store_t store(dir);
+  std::uint64_t received = 0;
+  const std::string big(pc_saves::max_chunk + 1, 'x');
+  EXPECT_EQ(store.put(switch_a, "saves", "snes", "game.srm", 0, big, received), pc_saves::status_e::too_large);
+  EXPECT_EQ(store.put(switch_a, "saves", "snes", "game.srm", pc_saves::max_file, "x", received), pc_saves::status_e::too_large);
+  EXPECT_EQ(store.put(switch_a, "saves", "snes", "../game.srm", 0, "x", received), pc_saves::status_e::bad_request);
+  EXPECT_EQ(store.put(switch_a, "roms", "snes", "game.srm", 0, "x", received), pc_saves::status_e::bad_request);
+  std::string data;
+  std::uint64_t total = 0;
+  EXPECT_EQ(store.read(switch_a, "saves", "snes", "game.srm", "../../x", 0, data, total), pc_saves::status_e::bad_request);
+}
+
+TEST_F(PcSavesTest, ListNoticesHandEdits) {
+  pc_saves::store_t store(dir);
+  bool changed = false;
+  ASSERT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::ok);
+  const auto file = store.client_dir(switch_a) / "saves" / "snes" / "game.srm";
+  std::ofstream(file, std::ios::binary | std::ios::trunc) << "hello";
+  std::vector<pc_saves::file_t> files;
+  ASSERT_EQ(store.list(switch_a, "saves", "snes", files), pc_saves::status_e::ok);
+  ASSERT_EQ(files.size(), 1u);
+  EXPECT_EQ(files[0].sha256, sha_hello);
+}
+
+TEST_F(PcSavesTest, ReadsInChunks) {
+  pc_saves::store_t store(dir);
+  const auto console = store.client_dir(switch_a) / "saves" / "snes";
+  fs::create_directories(console);
+  const std::string content(pc_saves::max_chunk + 10, 'y');
+  std::ofstream(console / "big.srm", std::ios::binary) << content;
+  std::string data;
+  std::uint64_t total = 0;
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", "big.srm", "", 0, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data.size(), pc_saves::max_chunk);
+  EXPECT_EQ(total, content.size());
+  ASSERT_EQ(store.read(switch_a, "saves", "snes", "big.srm", "", pc_saves::max_chunk, data, total), pc_saves::status_e::ok);
+  EXPECT_EQ(data.size(), 10u);
+}

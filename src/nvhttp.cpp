@@ -39,6 +39,7 @@
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "pc_saves.h"
 #include "platform/common.h"
 #include "process.h"
 #include "rtsp.h"
@@ -2155,6 +2156,184 @@ namespace nvhttp {
     response->write(SimpleWeb::StatusCode::success_ok, in, SimpleWeb::CaseInsensitiveMultimap {{"Content-Type", proc::image_content_type(picture)}});
   }
 
+  /**
+   * @brief Paired client of a request's certificate, for the save backups.
+   *
+   * @return Empty uuid when the certificate is not a paired client.
+   */
+  pc_saves::client_t saves_client(const std::string &certificate) {
+    std::lock_guard lock {client_auth_mutex()};
+    for (const auto &named_cert : client_root.named_devices) {
+      if (named_cert.cert == certificate) {
+        return {named_cert.uuid, named_cert.name};
+      }
+    }
+    return {};
+  }
+
+  /**
+   * @brief HTTP and XML status of a save backup outcome.
+   */
+  std::pair<SimpleWeb::StatusCode, int> saves_status(pc_saves::status_e status) {
+    using enum pc_saves::status_e;
+    switch (status) {
+      case ok:
+        return {SimpleWeb::StatusCode::success_ok, 200};
+      case bad_request:
+        return {SimpleWeb::StatusCode::client_error_bad_request, 400};
+      case not_found:
+        return {SimpleWeb::StatusCode::client_error_not_found, 404};
+      case out_of_order:
+        return {SimpleWeb::StatusCode::client_error_conflict, 409};
+      case too_large:
+        return {SimpleWeb::StatusCode::client_error_payload_too_large, 413};
+      case mismatch:
+        return {SimpleWeb::StatusCode::client_error_unprocessable_entity, 422};
+      case io_error:
+        break;
+    }
+    return {SimpleWeb::StatusCode::server_error_internal_server_error, 500};
+  }
+
+  /**
+   * @brief Answer a save backup request with an XML tree.
+   */
+  void saves_reply(const resp_https_t &response, pc_saves::status_e status, pt::ptree tree = {}) {
+    const auto [http, xml] = saves_status(status);
+    tree.put("root.<xmlattr>.status_code", xml);
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(http, data.str(), SimpleWeb::CaseInsensitiveMultimap {{"Cache-Control", "no-store"}});
+  }
+
+  /**
+   * @brief Parse an unsigned or signed decimal query value.
+   */
+  template<class T>
+  std::optional<T> number_arg(const args_t &args, const char *name) {
+    const auto text = get_arg(args, name, "");
+    T value {};
+    const auto *end = text.data() + text.size();
+    if (const auto [ptr, ec] = std::from_chars(text.data(), end, value); text.empty() || ec != std::errc {} || ptr != end) {
+      return std::nullopt;
+    }
+    return value;
+  }
+
+  /**
+   * @brief Handle the save backup requests of a paired client.
+   * @details Only reachable by paired clients: the client is found by the certificate of the request's own
+   * connection, and each client only sees its own folder. Refused with 503 while a stream runs, so a backup never
+   * takes the network from one. A host without these endpoints answers 404.
+   *
+   * - GET `files/caps`: what this host offers and its limits.
+   * - GET `saves/list?kind=&console=`: current files with size, client mtime, SHA-256 and versions kept.
+   * - POST `saves/put?kind=&console=&path=&offset=`: a chunk of at most pc_saves::max_chunk bytes.
+   * - POST `saves/commit?kind=&console=&path=&size=&sha256=&mtime=`: the received bytes become the current file.
+   * - GET `saves/versions?kind=&console=&path=`: previous versions, newest first.
+   * - GET `saves/get?kind=&console=&path=&offset=[&version=]`: up to pc_saves::max_chunk raw bytes; the
+   *   `X-Solstice-Size` header has the size of the whole file.
+   *
+   * @param action Path after `/solstice/`.
+   * @param response HTTP response object to populate.
+   * @param request HTTP request data from the client.
+   * @param certificate Client certificate of the request's connection.
+   */
+  void solstice_saves(const std::string &action, resp_https_t response, req_https_t request, const std::string &certificate) {
+    print_req<SunshineHTTPS>(request);
+
+    if (action == "files/caps") {
+      pt::ptree tree;
+      tree.put("root.saves", 1);
+      tree.put("root.max_chunk", pc_saves::max_chunk);
+      tree.put("root.max_file", pc_saves::max_file);
+      tree.put("root.versions", pc_saves::kept_versions);
+      saves_reply(response, pc_saves::status_e::ok, std::move(tree));
+      return;
+    }
+
+    const auto client = saves_client(certificate);
+    if (client.uuid.empty()) {
+      saves_reply(response, pc_saves::status_e::bad_request);
+      return;
+    }
+    if (rtsp_stream::session_count() > 0) {
+      pt::ptree tree;
+      tree.put("root.<xmlattr>.status_message", "A stream is running");
+      tree.put("root.<xmlattr>.status_code", 503);
+      std::ostringstream data;
+      pt::write_xml(data, tree);
+      response->write(SimpleWeb::StatusCode::server_error_service_unavailable, data.str());
+      return;
+    }
+
+    auto &store = pc_saves::store();
+    const auto args = request->parse_query_string();
+    const auto kind = get_arg(args, "kind", "");
+    const auto console = get_arg(args, "console", "");
+    const auto path = get_arg(args, "path", "");
+
+    if (action == "saves/list") {
+      std::vector<pc_saves::file_t> files;
+      const auto status = store.list(client, kind, console, files);
+      pt::ptree tree;
+      auto &root = tree.put_child("root", {});
+      for (const auto &file : files) {
+        pt::ptree node;
+        node.put("path", file.path);
+        node.put("size", file.size);
+        node.put("mtime", file.mtime);
+        node.put("sha256", file.sha256);
+        node.put("versions", file.versions);
+        root.add_child("file", node);
+      }
+      saves_reply(response, status, std::move(tree));
+    } else if (action == "saves/put") {
+      const auto offset = number_arg<std::uint64_t>(args, "offset");
+      std::uint64_t received = 0;
+      const auto body = request->content.string();
+      const auto status = offset ? store.put(client, kind, console, path, *offset, body, received) : pc_saves::status_e::bad_request;
+      pt::ptree tree;
+      tree.put("root.received", received);
+      saves_reply(response, status, std::move(tree));
+    } else if (action == "saves/commit") {
+      const auto size = number_arg<std::uint64_t>(args, "size");
+      const auto mtime = number_arg<std::int64_t>(args, "mtime").value_or(0);
+      bool changed = false;
+      const auto status = size ? store.commit(client, kind, console, path, *size, get_arg(args, "sha256", ""), mtime, changed) : pc_saves::status_e::bad_request;
+      pt::ptree tree;
+      tree.put("root.changed", changed ? 1 : 0);
+      saves_reply(response, status, std::move(tree));
+      if (status == pc_saves::status_e::ok && changed) {
+        BOOST_LOG(info) << "Save backup of "sv << client.name << ": "sv << kind << '/' << console << '/' << path;
+      }
+    } else if (action == "saves/versions") {
+      std::vector<pc_saves::version_t> versions;
+      const auto status = store.versions(client, kind, console, path, versions);
+      pt::ptree tree;
+      auto &root = tree.put_child("root", {});
+      for (const auto &version : versions) {
+        pt::ptree node;
+        node.put("id", version.id);
+        node.put("size", version.size);
+        root.add_child("version", node);
+      }
+      saves_reply(response, status, std::move(tree));
+    } else if (action == "saves/get") {
+      const auto offset = number_arg<std::uint64_t>(args, "offset").value_or(0);
+      std::string data;
+      std::uint64_t total = 0;
+      const auto status = store.read(client, kind, console, path, get_arg(args, "version", ""), offset, data, total);
+      if (status != pc_saves::status_e::ok) {
+        saves_reply(response, status);
+        return;
+      }
+      response->write(SimpleWeb::StatusCode::success_ok, data, SimpleWeb::CaseInsensitiveMultimap {{"Content-Type", "application/octet-stream"}, {"Cache-Control", "no-store"}, {"X-Solstice-Size", std::to_string(total)}});
+    } else {
+      not_found<SunshineHTTPS>(response, request);
+    }
+  }
+
   void setup(const std::string &pkey, const std::string &cert) {
     conf_intern.pkey = pkey;
     conf_intern.servercert = cert;
@@ -2280,6 +2459,16 @@ namespace nvhttp {
     https_server.resource["^/solstice/debug$"]["POST"] = [&https_server](auto resp, auto req) {
       solstice_debug(resp, req, https_server.peer_certificate(req));
     };
+    for (const auto *action : {"files/caps", "saves/list", "saves/versions", "saves/get"}) {
+      https_server.resource["^/solstice/"s + action + "$"]["GET"] = [&https_server, action](auto resp, auto req) {
+        solstice_saves(action, resp, req, https_server.peer_certificate(req));
+      };
+    }
+    for (const auto *action : {"saves/put", "saves/commit"}) {
+      https_server.resource["^/solstice/"s + action + "$"]["POST"] = [&https_server, action](auto resp, auto req) {
+        solstice_saves(action, resp, req, https_server.peer_certificate(req));
+      };
+    }
     https_server.resource["^/solstice/speedtest$"]["GET"] = [&https_server](auto resp, auto req) {
       solstice_speedtest(resp, req, *https_server.io_service, https_server.connection_closer(req));
     };
