@@ -90,6 +90,17 @@ TEST(PcSavesNames, Paths) {
   EXPECT_FALSE(pc_saves::valid_path("bad\nname"));
 }
 
+TEST(PcSavesNames, PathsMustBeUtf8) {
+  EXPECT_TRUE(pc_saves::valid_utf8("Pokémon ✓ 😀"));
+  EXPECT_FALSE(pc_saves::valid_utf8("\xFF"));
+  EXPECT_FALSE(pc_saves::valid_utf8("caf\xC3"));  // cut in the middle of a character
+  EXPECT_FALSE(pc_saves::valid_utf8("\xC0\xAF"));  // overlong '/'
+  EXPECT_FALSE(pc_saves::valid_utf8("\xED\xA0\x80"));  // surrogate
+  EXPECT_FALSE(pc_saves::valid_utf8("\xF4\x90\x80\x80"));  // past U+10FFFF
+  EXPECT_FALSE(pc_saves::valid_path("game\xFF.srm"));
+  EXPECT_FALSE(pc_saves::valid_path("dir/caf\xC3"));
+}
+
 TEST(PcSavesNames, Sha256AndFolders) {
   EXPECT_TRUE(pc_saves::valid_sha256(sha_abc));
   EXPECT_FALSE(pc_saves::valid_sha256("BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"));
@@ -183,6 +194,34 @@ TEST_F(PcSavesTest, AdoptTheFolderOfAnotherClient) {
   EXPECT_EQ(store.adopt(new_cert.id, "../x"), pc_saves::status_e::bad_request);
   EXPECT_EQ(store.adopt(new_cert.id, ".incoming"), pc_saves::status_e::bad_request);
   EXPECT_EQ(store.adopt("", "Switch da Sala"), pc_saves::status_e::bad_request);
+}
+
+TEST_F(PcSavesTest, InvalidUtf8IsRefused) {
+  pc_saves::store_t store(dir);
+  std::uint64_t received = 0;
+  EXPECT_EQ(store.put(switch_a, "saves", "snes", "game\xFF.srm", 0, "abc", received), pc_saves::status_e::bad_request);
+  bool changed = false;
+  EXPECT_EQ(store.commit(switch_a, "saves", "snes", "game\xFF.srm", 3, sha_abc, 0, changed), pc_saves::status_e::bad_request);
+  // A client name that is not UTF-8 still makes a folder.
+  EXPECT_EQ(store.client_dir({"uuid-x", "Sala\xFF"}).filename(), "Sala_");
+}
+
+TEST_F(PcSavesTest, IndexThatCannotBeWrittenFailsTheCommit) {
+  pc_saves::store_t store(dir);
+  const auto folder = store.client_dir(switch_a);
+  fs::create_directories(folder / ".index.json");  // a folder where the index goes: it can't be replaced
+  bool changed = false;
+  EXPECT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::io_error);
+}
+
+TEST_F(PcSavesTest, ClientWhoseFolderCannotBeRememberedIsRefused) {
+  fs::create_directories(dir / "devices.json");  // the mapping can't be written
+  pc_saves::store_t store(dir);
+  EXPECT_TRUE(store.client_dir(switch_a).empty());
+  bool changed = false;
+  EXPECT_EQ(send(store, switch_a, "game.srm", "abc", sha_abc, changed), pc_saves::status_e::io_error);
+  std::vector<pc_saves::file_t> files;
+  EXPECT_EQ(store.list(switch_a, "saves", "snes", files), pc_saves::status_e::io_error);
 }
 
 TEST_F(PcSavesTest, ChunksCommitAndList) {

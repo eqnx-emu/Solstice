@@ -60,7 +60,8 @@ namespace pc_saves {
         if (!out) {
           return false;
         }
-        out << value.dump(1);
+        // Never throws on text that is not UTF-8: such bytes become U+FFFD.
+        out << value.dump(1, ' ', false, json::error_handler_t::replace);
         if (!out.flush()) {
           return false;
         }
@@ -130,6 +131,45 @@ namespace pc_saves {
     }
   }  // namespace
 
+  bool valid_utf8(std::string_view text) {
+    static constexpr std::array<std::uint32_t, 4> smallest {0, 0x80, 0x800, 0x10000};
+    for (std::size_t i = 0; i < text.size();) {
+      const auto lead = static_cast<unsigned char>(text[i]);
+      std::size_t more = 0;
+      std::uint32_t point = 0;
+      if (lead < 0x80) {
+        ++i;
+        continue;
+      } else if ((lead & 0xE0) == 0xC0) {
+        more = 1;
+        point = lead & 0x1F;
+      } else if ((lead & 0xF0) == 0xE0) {
+        more = 2;
+        point = lead & 0x0F;
+      } else if ((lead & 0xF8) == 0xF0) {
+        more = 3;
+        point = lead & 0x07;
+      } else {
+        return false;
+      }
+      if (text.size() - i <= more) {
+        return false;
+      }
+      for (std::size_t k = 1; k <= more; ++k) {
+        const auto next = static_cast<unsigned char>(text[i + k]);
+        if ((next & 0xC0) != 0x80) {
+          return false;
+        }
+        point = (point << 6) | (next & 0x3F);
+      }
+      if (point < smallest[more] || point > 0x10FFFF || (point >= 0xD800 && point <= 0xDFFF)) {
+        return false;
+      }
+      i += more + 1;
+    }
+    return true;
+  }
+
   bool valid_kind(std::string_view kind) {
     return kind == "saves"sv || kind == "states"sv;
   }
@@ -141,7 +181,7 @@ namespace pc_saves {
   }
 
   bool valid_path(std::string_view path) {
-    if (path.empty() || path.size() > 512) {
+    if (path.empty() || path.size() > 512 || !valid_utf8(path)) {
       return false;
     }
     int components = 0;
@@ -253,6 +293,9 @@ namespace pc_saves {
   }
 
   fs::path store_t::client_dir_locked(const client_t &client) {
+    if (client.id.empty()) {
+      return {};
+    }
     const auto devices_path = root_ / devices_file;
     auto devices = read_json(devices_path);
     if (const auto it = devices.find(client.id); it != devices.end() && it->is_string()) {
@@ -280,7 +323,10 @@ namespace pc_saves {
       folder = std::format("{} ({})", base, n);
     }
     devices[client.id] = folder;
-    write_json(devices_path, devices);
+    // Unremembered, the files would go to a new folder next time: refuse them instead.
+    if (!write_json(devices_path, devices)) {
+      return {};
+    }
     return root_ / utf8_path(folder);
   }
 
@@ -331,6 +377,9 @@ namespace pc_saves {
     }
     std::lock_guard lock {mutex_};
     const auto dir = client_dir_locked(client);
+    if (dir.empty()) {
+      return status_e::io_error;
+    }
     const auto base = dir / utf8_path(kind) / utf8_path(console);
     const auto index_path = dir / index_file;
     auto index = read_json(index_path);
@@ -363,7 +412,7 @@ namespace pc_saves {
       out.push_back(std::move(file));
     }
     if (index_changed) {
-      write_json(index_path, index);
+      write_json(index_path, index);  // Only a cache: the digests are computed again next time.
     }
     std::ranges::sort(out, {}, &file_t::path);
     return status_e::ok;
@@ -378,7 +427,11 @@ namespace pc_saves {
       return status_e::too_large;
     }
     std::lock_guard lock {mutex_};
-    const auto dir = client_dir_locked(client) / incoming_dir;
+    const auto client_dir = client_dir_locked(client);
+    if (client_dir.empty()) {
+      return status_e::io_error;
+    }
+    const auto dir = client_dir / incoming_dir;
     const auto part = dir / incoming_name(key_of(kind, console, path));
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -407,6 +460,9 @@ namespace pc_saves {
     }
     std::lock_guard lock {mutex_};
     const auto dir = client_dir_locked(client);
+    if (dir.empty()) {
+      return status_e::io_error;
+    }
     const auto key = key_of(kind, console, path);
     const auto part = dir / incoming_dir / incoming_name(key);
     std::error_code ec;
@@ -457,8 +513,8 @@ namespace pc_saves {
       changed = true;
     }
     index[key] = {{"size", size}, {"mtime", mtime}, {"sha256", std::string(sha256)}, {"ftime", file_time(current)}};
-    write_json(index_path, index);
-    return status_e::ok;
+    // The file is in place; without its index entry the client's mtime is lost, so it should commit again.
+    return write_json(index_path, index) ? status_e::ok : status_e::io_error;
   }
 
   status_e store_t::versions(const client_t &client, std::string_view kind, std::string_view console, std::string_view path, std::vector<version_t> &out) {
@@ -467,7 +523,11 @@ namespace pc_saves {
       return status_e::bad_request;
     }
     std::lock_guard lock {mutex_};
-    const auto vdir = client_dir_locked(client) / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
+    const auto dir = client_dir_locked(client);
+    if (dir.empty()) {
+      return status_e::io_error;
+    }
+    const auto vdir = dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path);
     for (const auto &file : version_files(vdir)) {
       std::error_code ec;
       out.push_back({path_utf8(file.filename()), fs::file_size(file, ec)});
@@ -483,6 +543,9 @@ namespace pc_saves {
     }
     std::lock_guard lock {mutex_};
     const auto dir = client_dir_locked(client);
+    if (dir.empty()) {
+      return status_e::io_error;
+    }
     const auto file = version.empty() ? dir / utf8_path(kind) / utf8_path(console) / utf8_path(path) : dir / versions_dir / utf8_path(kind) / utf8_path(console) / utf8_path(path) / utf8_path(version);
     std::error_code ec;
     total = fs::file_size(file, ec);

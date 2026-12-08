@@ -72,6 +72,11 @@ namespace pc_saves {
   };
 
   /**
+   * @brief Check that text is well-formed UTF-8: no overlong form, surrogate or code point past U+10FFFF.
+   */
+  bool valid_utf8(std::string_view text);
+
+  /**
    * @brief Check a kind of folder: `saves` or `states`.
    */
   bool valid_kind(std::string_view kind);
@@ -83,7 +88,7 @@ namespace pc_saves {
 
   /**
    * @brief Check a relative file path sent by a client.
-   * @details Components are separated by `/`. None is empty, `.`, `..`, a Windows device name or has `\`, `:`,
+   * @details Well-formed UTF-8 with components separated by `/`. None is empty, `.`, `..`, a Windows device name or has `\`, `:`,
    * a control character or one of `<>"|?*`. At most 8 components and 512 bytes.
    */
   bool valid_path(std::string_view path);
