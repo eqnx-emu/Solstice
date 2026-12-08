@@ -70,6 +70,18 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 ## POST /api/saves/adopt
 @copydoc confighttp::adoptSaveFolder()
 
+## GET /api/send/devices
+@copydoc confighttp::getSendDevices()
+
+## GET /api/send/queue
+@copydoc confighttp::getSendQueue()
+
+## POST /api/send/queue
+@copydoc confighttp::addSendItem()
+
+## DELETE /api/send/queue/{id}
+@copydoc confighttp::deleteSendItem()
+
 ## GET /api/config
 @copydoc confighttp::getConfig()
 

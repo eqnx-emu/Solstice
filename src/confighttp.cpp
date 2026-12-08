@@ -58,6 +58,7 @@
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "pc_outbox.h"
 #include "pc_saves.h"
 #include "platform/common.h"
 #include "platform/permissions.h"
@@ -1441,6 +1442,176 @@ namespace confighttp {
     nlohmann::json output_tree;
     output_tree["named_certs"] = named_certs;
     output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Get the paired clients a file can be sent to, with the consoles each one said it has.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/send/devices|:| GET|:| null}
+   */
+  void getSendDevices(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json devices = nlohmann::json::array();
+    for (const auto &client : nvhttp::get_all_clients()) {
+      if (!client.value("enabled", true)) {
+        continue;
+      }
+      const auto uuid = client.value("uuid", "");
+      nlohmann::json consoles = nlohmann::json::array();
+      for (const auto &console : pc_outbox::queue().consoles(uuid)) {
+        consoles.push_back({{"slug", console.slug}, {"name", console.name}, {"extensions", console.extensions}});
+      }
+      devices.push_back({{"uuid", uuid}, {"name", client.value("name", "")}, {"consoles", consoles}});
+    }
+
+    nlohmann::json output_tree;
+    output_tree["devices"] = devices;
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Get every file queued for the paired clients.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/send/queue|:| GET|:| null}
+   */
+  void getSendQueue(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json items = nlohmann::json::array();
+    for (const auto &item : pc_outbox::queue().all()) {
+      items.push_back({
+        {"id", item.id},
+        {"client", item.client},
+        {"file", item.file},
+        {"name", item.name},
+        {"size", item.size},
+        {"kind", item.kind},
+        {"console", item.console},
+        {"state", item.state},
+        {"message", item.message},
+        {"added", item.added},
+      });
+    }
+
+    nlohmann::json output_tree;
+    output_tree["items"] = items;
+    output_tree["status"] = true;
+    send_response(response, output_tree);
+  }
+
+  /**
+   * @brief Queue a file of this PC for a paired client.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * The body for the POST request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "uuid": "<client uuid>",
+   *   "path": "C:\\Games\\Game.sfc",
+   *   "console": "snes"
+   * }
+   * @endcode
+   * `console` may be empty: it is told by the extension, or the request fails with `ambiguous`.
+   *
+   * @api_examples{/api/send/queue|:| POST|:| {"uuid":"<uuid>","path":"C:\\Games\\Game.sfc","console":""}}
+   */
+  void addSendItem(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const nlohmann::json input_tree = nlohmann::json::parse(ss.str());
+      const auto uuid = input_tree.value("uuid", "");
+      const auto path = input_tree.value("path", "");
+      const auto console = input_tree.value("console", "");
+      if (nvhttp::get_cert_by_uuid(uuid).empty()) {
+        bad_request(response, "Unknown device");
+        return;
+      }
+
+      pc_outbox::item_t item;
+      // Same path conversion as /api/browse, which gave the path.
+      switch (pc_outbox::queue().add(uuid, fs::path(path), console, item)) {
+        case pc_outbox::status_e::ok:
+          break;
+        case pc_outbox::status_e::not_found:
+          bad_request(response, "File not found");
+          return;
+        case pc_outbox::status_e::ambiguous:
+          bad_request(response, "ambiguous");
+          return;
+        case pc_outbox::status_e::io_error:
+          bad_request(response, "Cannot read the file");
+          return;
+        default:
+          bad_request(response, "Invalid request");
+          return;
+      }
+      BOOST_LOG(info) << "Queued "sv << item.name << " for "sv << uuid;
+
+      nlohmann::json output_tree;
+      output_tree["status"] = true;
+      output_tree["id"] = item.id;
+      output_tree["console"] = item.console;
+      send_response(response, output_tree);
+    } catch (nlohmann::json::exception &e) {
+      BOOST_LOG(warning) << "Send queue: "sv << e.what();
+      bad_request(response, e.what());
+    }
+  }
+
+  /**
+   * @brief Take a file out of the send queue.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   *
+   * @api_examples{/api/send/queue/0123456789abcdef|:| DELETE|:| null}
+   */
+  void deleteSendItem(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    const auto status = pc_outbox::queue().remove(request->path_match[1]);
+    if (status == pc_outbox::status_e::not_found) {
+      not_found(response, "No such item");
+      return;
+    }
+    nlohmann::json output_tree;
+    output_tree["status"] = status == pc_outbox::status_e::ok;
     send_response(response, output_tree);
   }
 
@@ -2888,6 +3059,10 @@ namespace confighttp {
     server.resource["^/api/apps/close$"]["POST"] = closeApp;
     server.resource["^/api/apps/steam-import$"]["POST"] = importSteamGames;
     server.resource["^/api/clients/list$"]["GET"] = getClients;
+    server.resource["^/api/send/devices$"]["GET"] = getSendDevices;
+    server.resource["^/api/send/queue$"]["GET"] = getSendQueue;
+    server.resource["^/api/send/queue$"]["POST"] = addSendItem;
+    server.resource["^/api/send/queue/([0-9a-f]{16})$"]["DELETE"] = deleteSendItem;
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;

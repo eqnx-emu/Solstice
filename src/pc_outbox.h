@@ -1,0 +1,149 @@
+/**
+ * @file src/pc_outbox.h
+ * @brief Declarations for the files this PC sends to its paired Equinox clients.
+ * @details The user picks, in the web UI, a file on this PC's disk and the paired Switch it goes to. The queue keeps
+ * the path on the disk: nothing is uploaded through the browser and the client never sends a path. The client asks
+ * for its queue, reads each file by id in chunks of at most max_chunk bytes, then says how it ended. A file that
+ * changed on the disk after it was queued (size or modification time) is refused, so a client never mixes two
+ * versions of it. ROMs carry their SHA-256, computed when they are queued; packages (`.nsp`, `.nsz`) don't, since
+ * the installer checks the package's own hashes.
+ */
+#pragma once
+
+// standard includes
+#include <cstdint>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pc_outbox {
+  constexpr std::size_t max_chunk = 4 * 1024 * 1024;  ///< Largest body of one read, in bytes.
+  constexpr std::size_t max_consoles_body = 64 * 1024;  ///< Largest console list a client sends, in bytes.
+  constexpr std::size_t max_finished = 50;  ///< Finished items kept per client, for the web UI.
+
+  /**
+   * @brief Outcome of a queue operation, mapped to an HTTP status by the caller.
+   */
+  enum class status_e {
+    ok,  ///< Done.
+    bad_request,  ///< A parameter is not valid.
+    not_found,  ///< No such item, or no such file on the disk.
+    changed,  ///< The file changed on the disk after it was queued.
+    ambiguous,  ///< The console can't be told from the file's extension: the user has to pick it.
+    io_error  ///< The disk refused a read or a write.
+  };
+
+  /**
+   * @brief A console of a client, as the client describes it.
+   */
+  struct console_t {
+    std::string slug;  ///< `[a-z0-9-]`, 1 to 32 characters.
+    std::string name;  ///< Shown in the web UI.
+    std::vector<std::string> extensions;  ///< Lowercase, with the dot.
+  };
+
+  /**
+   * @brief A file queued for a client.
+   */
+  struct item_t {
+    std::string id;  ///< 16 hex digits.
+    std::string client;  ///< Uuid of the client's certificate.
+    std::string file;  ///< Path on this PC, UTF-8.
+    std::string name;  ///< File name, UTF-8.
+    std::uint64_t size = 0;  ///< Bytes, when queued.
+    std::int64_t stamp = 0;  ///< Modification time when queued, in the file clock's ticks.
+    std::string kind;  ///< `rom` or `package`.
+    std::string console;  ///< Console slug; `switch` for a package.
+    std::string sha256;  ///< ROMs only, lowercase hex.
+    std::string state = "queued";  ///< `queued`, `done` or `failed`.
+    std::string message;  ///< What the client said when it failed.
+    std::int64_t added = 0;  ///< Unix seconds.
+  };
+
+  /**
+   * @brief Whether a file name is a package the client installs: `.nsp` or `.nsz`.
+   */
+  bool is_package(std::string_view name);
+
+  /**
+   * @brief The console of a ROM, told by its extension among the client's consoles.
+   * @details Empty when no console takes the extension, or when more than one does: the user picks then.
+   */
+  std::string guess_console(const std::vector<console_t> &consoles, std::string_view name);
+
+  /**
+   * @brief Parse the console list a client sends: one console per line, `slug<TAB>name<TAB>.ext1,.ext2`.
+   * @details Lines that are not valid are skipped.
+   */
+  std::vector<console_t> parse_consoles(std::string_view body);
+
+  /**
+   * @brief The queues of the paired clients, saved in one JSON file.
+   * @details Thread-safe.
+   */
+  class queue_t {
+  public:
+    explicit queue_t(std::filesystem::path file);
+
+    /**
+     * @brief Queue a file of this PC for a client.
+     * @details A ROM's console comes from `console`, or from its extension when `console` is empty. A ROM is hashed
+     * here, which takes a while for a large file.
+     */
+    status_e add(const std::string &client, const std::filesystem::path &file, const std::string &console, item_t &out);
+
+    /**
+     * @brief Items of a client still to send, oldest first.
+     */
+    std::vector<item_t> pending(const std::string &client);
+
+    /**
+     * @brief Every item of every client, oldest first, for the web UI.
+     */
+    std::vector<item_t> all();
+
+    /**
+     * @brief Read up to `max` bytes of an item's file at `offset`.
+     *
+     * @param total Size of the whole file.
+     */
+    status_e read(const std::string &client, const std::string &id, std::uint64_t offset, std::size_t max, std::string &out, std::uint64_t &total);
+
+    /**
+     * @brief The client says how an item ended.
+     */
+    status_e finish(const std::string &client, const std::string &id, bool ok, const std::string &message);
+
+    /**
+     * @brief Take an item out of the queue, whatever its state.
+     */
+    status_e remove(const std::string &id);
+
+    /**
+     * @brief Remember the consoles a client has.
+     */
+    void set_consoles(const std::string &client, std::vector<console_t> consoles);
+
+    /**
+     * @brief The consoles a client said it has; empty before it said.
+     */
+    std::vector<console_t> consoles(const std::string &client);
+
+  private:
+    void load();
+    bool save_locked();
+
+    std::filesystem::path file_;
+    std::mutex mutex_;
+    std::vector<item_t> items_;
+    std::vector<std::pair<std::string, std::vector<console_t>>> consoles_;
+    bool loaded_ = false;
+  };
+
+  /**
+   * @brief The queue of this PC, in `outbox.json` next to the configuration.
+   */
+  queue_t &queue();
+}  // namespace pc_outbox

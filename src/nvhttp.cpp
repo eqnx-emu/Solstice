@@ -39,6 +39,7 @@
 #include "logging.h"
 #include "network.h"
 #include "nvhttp.h"
+#include "pc_outbox.h"
 #include "pc_saves.h"
 #include "platform/common.h"
 #include "process.h"
@@ -2228,6 +2229,99 @@ namespace nvhttp {
   }
 
   /**
+   * @brief Answer an outbox request with an XML tree.
+   */
+  void outbox_reply(const resp_https_t &response, pc_outbox::status_e status, pt::ptree tree = {}) {
+    using enum pc_outbox::status_e;
+    auto http = SimpleWeb::StatusCode::server_error_internal_server_error;
+    int xml = 500;
+    switch (status) {
+      case ok:
+        http = SimpleWeb::StatusCode::success_ok;
+        xml = 200;
+        break;
+      case bad_request:
+      case ambiguous:
+        http = SimpleWeb::StatusCode::client_error_bad_request;
+        xml = 400;
+        break;
+      case not_found:
+        http = SimpleWeb::StatusCode::client_error_not_found;
+        xml = 404;
+        break;
+      case changed:
+        http = SimpleWeb::StatusCode::client_error_precondition_failed;
+        xml = 412;
+        break;
+      case io_error:
+        break;
+    }
+    tree.put("root.<xmlattr>.status_code", xml);
+    std::ostringstream data;
+    pt::write_xml(data, tree);
+    response->write(http, data.str(), SimpleWeb::CaseInsensitiveMultimap {{"Cache-Control", "no-store"}});
+  }
+
+  /**
+   * @brief Handle the outbox requests of a paired client.
+   * @details Same rules as the save backups: the client is found by its certificate and only sees its own items.
+   *
+   * - GET `outbox`: the items still to send, oldest first.
+   * - GET `outbox/file?id=&offset=`: up to pc_outbox::max_chunk raw bytes of an item's file; the `X-Solstice-Size`
+   *   header has the size of the whole file. 412 when the file changed on the disk after it was queued.
+   * - POST `outbox/done?id=&result=ok|failed&msg=`: how an item ended; it leaves the client's queue.
+   * - POST `outbox/consoles`: the client's consoles, one per line, `slug<TAB>name<TAB>.ext1,.ext2`.
+   */
+  void solstice_outbox(const std::string &action, const resp_https_t &response, const req_https_t &request, const pc_saves::client_t &client, const args_t &args) {
+    auto &queue = pc_outbox::queue();
+    const auto id = get_arg(args, "id", "");
+
+    if (action == "outbox") {
+      pt::ptree tree;
+      auto &root = tree.put_child("root", {});
+      for (const auto &item : queue.pending(client.uuid)) {
+        pt::ptree node;
+        node.put("id", item.id);
+        node.put("name", item.name);
+        node.put("size", item.size);
+        node.put("kind", item.kind);
+        node.put("console", item.console);
+        node.put("sha256", item.sha256);
+        root.add_child("item", node);
+      }
+      outbox_reply(response, pc_outbox::status_e::ok, std::move(tree));
+    } else if (action == "outbox/file") {
+      const auto offset = number_arg<std::uint64_t>(args, "offset").value_or(0);
+      std::string data;
+      std::uint64_t total = 0;
+      const auto status = queue.read(client.uuid, id, offset, pc_outbox::max_chunk, data, total);
+      if (status != pc_outbox::status_e::ok) {
+        outbox_reply(response, status);
+        return;
+      }
+      response->write(SimpleWeb::StatusCode::success_ok, data, SimpleWeb::CaseInsensitiveMultimap {{"Content-Type", "application/octet-stream"}, {"Cache-Control", "no-store"}, {"X-Solstice-Size", std::to_string(total)}});
+    } else if (action == "outbox/done") {
+      const bool ok = get_arg(args, "result", "") == "ok";
+      const auto message = get_arg(args, "msg", "");
+      const auto status = queue.finish(client.uuid, id, ok, message);
+      outbox_reply(response, status);
+      if (status == pc_outbox::status_e::ok) {
+        BOOST_LOG(info) << "Sent to "sv << client.name << ": "sv << id << (ok ? " ok"sv : " failed: "sv) << (ok ? ""s : message);
+      }
+    } else if (action == "outbox/consoles") {
+      const auto body = request->content.string();
+      if (body.size() > pc_outbox::max_consoles_body) {
+        outbox_reply(response, pc_outbox::status_e::bad_request);
+        return;
+      }
+      queue.set_consoles(client.uuid, pc_outbox::parse_consoles(body));
+      outbox_reply(response, pc_outbox::status_e::ok);
+    } else {
+      not_found<SunshineHTTPS>(response, request);
+    }
+  }
+
+  /**
    * @brief Handle the save backup requests of a paired client.
    * @details Only reachable by paired clients: the client is found by the certificate of the request's own
    * connection, and each client only sees its own folder. Refused with 503 while a stream runs, so a backup never
@@ -2256,6 +2350,8 @@ namespace nvhttp {
       tree.put("root.max_chunk", pc_saves::max_chunk);
       tree.put("root.max_file", pc_saves::max_file);
       tree.put("root.versions", pc_saves::kept_versions);
+      tree.put("root.outbox", 1);
+      tree.put("root.outbox_chunk", pc_outbox::max_chunk);
       saves_reply(response, pc_saves::status_e::ok, std::move(tree));
       return;
     }
@@ -2275,8 +2371,13 @@ namespace nvhttp {
       return;
     }
 
-    auto &store = pc_saves::store();
     const auto args = request->parse_query_string();
+    if (action.starts_with("outbox")) {
+      solstice_outbox(action, response, request, client, args);
+      return;
+    }
+
+    auto &store = pc_saves::store();
     const auto kind = get_arg(args, "kind", "");
     const auto console = get_arg(args, "console", "");
     const auto path = get_arg(args, "path", "");
@@ -2468,12 +2569,12 @@ namespace nvhttp {
     https_server.resource["^/solstice/debug$"]["POST"] = [&https_server](auto resp, auto req) {
       solstice_debug(resp, req, https_server.peer_certificate(req));
     };
-    for (const auto *action : {"files/caps", "saves/list", "saves/versions", "saves/get"}) {
+    for (const auto *action : {"files/caps", "saves/list", "saves/versions", "saves/get", "outbox", "outbox/file"}) {
       https_server.resource["^/solstice/"s + action + "$"]["GET"] = [&https_server, action](auto resp, auto req) {
         solstice_saves(action, resp, req, https_server.peer_certificate(req));
       };
     }
-    for (const auto *action : {"saves/put", "saves/commit"}) {
+    for (const auto *action : {"saves/put", "saves/commit", "outbox/done", "outbox/consoles"}) {
       https_server.resource["^/solstice/"s + action + "$"]["POST"] = [&https_server, action](auto resp, auto req) {
         solstice_saves(action, resp, req, https_server.peer_certificate(req));
       };

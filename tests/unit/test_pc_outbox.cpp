@@ -1,0 +1,218 @@
+/**
+ * @file tests/unit/test_pc_outbox.cpp
+ * @brief Test src/pc_outbox.* functions.
+ */
+// test includes
+#include "../tests_common.h"
+
+// standard includes
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+// local includes
+#include <src/pc_outbox.h>
+
+namespace fs = std::filesystem;
+using namespace std::literals;
+
+namespace {
+  // SHA-256 of "abc".
+  constexpr auto sha_abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"sv;
+
+  class PcOutboxTest: public ::testing::Test {
+  protected:
+    fs::path dir;
+
+    void SetUp() override {
+      dir = fs::temp_directory_path() / "sunshine_test_pc_outbox";  // NOSONAR(cpp:S5443): safe for tests
+      fs::remove_all(dir);
+      fs::create_directories(dir / "pc");
+    }
+
+    void TearDown() override {
+      std::error_code ec;
+      fs::remove_all(dir, ec);
+    }
+
+    fs::path write(std::string_view name, std::string_view content) const {
+      const auto file = dir / "pc" / name;
+      std::ofstream out(file, std::ios::binary | std::ios::trunc);
+      out << content;
+      return file;
+    }
+
+    static std::vector<pc_outbox::console_t> consoles() {
+      return pc_outbox::parse_consoles("snes\tSuper Nintendo\t.sfc,.smc,.zip\ngba\tGame Boy Advance\t.gba\n");
+    }
+  };
+}  // namespace
+
+TEST(PcOutboxNames, Packages) {
+  EXPECT_TRUE(pc_outbox::is_package("Game.nsp"));
+  EXPECT_TRUE(pc_outbox::is_package("GAME.NSZ"));
+  EXPECT_FALSE(pc_outbox::is_package("game.xci"));
+  EXPECT_FALSE(pc_outbox::is_package("nsp"));
+}
+
+TEST(PcOutboxNames, ParseConsoles) {
+  const auto list = pc_outbox::parse_consoles("snes\tSuper Nintendo\t.SFC,.smc,bad,.a-b\r\nBad Slug\tX\t.x\nonly-two\tfields\n\ngba\tGBA\t\n");
+  // "Bad Slug" and the line with two fields are skipped.
+  ASSERT_EQ(list.size(), 2u);
+  EXPECT_EQ(list[0].slug, "snes");
+  EXPECT_EQ(list[0].name, "Super Nintendo");
+  ASSERT_EQ(list[0].extensions.size(), 2u);
+  EXPECT_EQ(list[0].extensions[0], ".sfc");
+  EXPECT_EQ(list[0].extensions[1], ".smc");
+  EXPECT_EQ(list[1].slug, "gba");
+  EXPECT_TRUE(list[1].extensions.empty());
+}
+
+TEST(PcOutboxNames, GuessConsole) {
+  const auto list = pc_outbox::parse_consoles("snes\tSNES\t.sfc,.zip\nnes\tNES\t.nes,.zip\nmd\tMD\t.md,.sfc\n");
+  EXPECT_EQ(pc_outbox::guess_console(list, "Mario.NES"), "nes");
+  EXPECT_EQ(pc_outbox::guess_console(list, "x.zip"), "");  // ambiguous on purpose
+  EXPECT_EQ(pc_outbox::guess_console(list, "x.sfc"), "");  // two consoles take it
+  EXPECT_EQ(pc_outbox::guess_console(list, "x.gba"), "");  // nobody takes it
+  EXPECT_EQ(pc_outbox::guess_console(list, "noext"), "");
+}
+
+TEST_F(PcOutboxTest, AddRomGuessesAndHashes) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  queue.set_consoles("uuid-a", consoles());
+  pc_outbox::item_t item;
+  ASSERT_EQ(queue.add("uuid-a", write("Zelda.sfc", "abc"), "", item), pc_outbox::status_e::ok);
+  EXPECT_EQ(item.kind, "rom");
+  EXPECT_EQ(item.console, "snes");
+  EXPECT_EQ(item.sha256, sha_abc);
+  EXPECT_EQ(item.size, 3u);
+  EXPECT_EQ(item.name, "Zelda.sfc");
+  EXPECT_EQ(item.id.size(), 16u);
+  EXPECT_EQ(item.state, "queued");
+}
+
+TEST_F(PcOutboxTest, AddAmbiguousNeedsConsole) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  queue.set_consoles("uuid-a", consoles());
+  const auto file = write("game.zip", "abc");
+  pc_outbox::item_t item;
+  EXPECT_EQ(queue.add("uuid-a", file, "", item), pc_outbox::status_e::ambiguous);
+  EXPECT_EQ(queue.add("uuid-a", file, "Bad Slug", item), pc_outbox::status_e::bad_request);
+  ASSERT_EQ(queue.add("uuid-a", file, "snes", item), pc_outbox::status_e::ok);
+  EXPECT_EQ(item.console, "snes");
+  EXPECT_EQ(queue.add("uuid-a", dir / "pc" / "missing.sfc", "snes", item), pc_outbox::status_e::not_found);
+  EXPECT_EQ(queue.add("", file, "snes", item), pc_outbox::status_e::bad_request);
+}
+
+TEST_F(PcOutboxTest, PackageHasNoHash) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t item;
+  ASSERT_EQ(queue.add("uuid-a", write("Game [0100].nsp", "abc"), "", item), pc_outbox::status_e::ok);
+  EXPECT_EQ(item.kind, "package");
+  EXPECT_EQ(item.console, "switch");
+  EXPECT_TRUE(item.sha256.empty());
+}
+
+TEST_F(PcOutboxTest, ReadInChunks) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t item;
+  ASSERT_EQ(queue.add("uuid-a", write("g.gba", "0123456789"), "gba", item), pc_outbox::status_e::ok);
+
+  std::string out;
+  std::uint64_t total = 0;
+  ASSERT_EQ(queue.read("uuid-a", item.id, 0, 4, out, total), pc_outbox::status_e::ok);
+  EXPECT_EQ(out, "0123");
+  EXPECT_EQ(total, 10u);
+  ASSERT_EQ(queue.read("uuid-a", item.id, 8, 4, out, total), pc_outbox::status_e::ok);
+  EXPECT_EQ(out, "89");
+  ASSERT_EQ(queue.read("uuid-a", item.id, 10, 4, out, total), pc_outbox::status_e::ok);
+  EXPECT_TRUE(out.empty());
+  EXPECT_EQ(queue.read("uuid-a", item.id, 11, 4, out, total), pc_outbox::status_e::bad_request);
+  // Another client never sees the item.
+  EXPECT_EQ(queue.read("uuid-b", item.id, 0, 4, out, total), pc_outbox::status_e::not_found);
+  EXPECT_EQ(queue.read("uuid-a", "0000000000000000", 0, 4, out, total), pc_outbox::status_e::not_found);
+}
+
+TEST_F(PcOutboxTest, ChangedFileIsRefused) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t item;
+  const auto file = write("g.gba", "0123456789");
+  ASSERT_EQ(queue.add("uuid-a", file, "gba", item), pc_outbox::status_e::ok);
+
+  std::string out;
+  std::uint64_t total = 0;
+  write("g.gba", "01234567890");
+  EXPECT_EQ(queue.read("uuid-a", item.id, 0, 4, out, total), pc_outbox::status_e::changed);
+
+  // Same size, other modification time.
+  write("g.gba", "0123456789");
+  fs::last_write_time(file, fs::last_write_time(file) + std::chrono::hours(1));
+  EXPECT_EQ(queue.read("uuid-a", item.id, 0, 4, out, total), pc_outbox::status_e::changed);
+
+  fs::remove(file);
+  EXPECT_EQ(queue.read("uuid-a", item.id, 0, 4, out, total), pc_outbox::status_e::changed);
+}
+
+TEST_F(PcOutboxTest, FinishAndPersist) {
+  pc_outbox::item_t first;
+  pc_outbox::item_t second;
+  {
+    pc_outbox::queue_t queue(dir / "outbox.json");
+    queue.set_consoles("uuid-a", consoles());
+    ASSERT_EQ(queue.add("uuid-a", write("a.sfc", "a"), "", first), pc_outbox::status_e::ok);
+    ASSERT_EQ(queue.add("uuid-a", write("b.gba", "b"), "", second), pc_outbox::status_e::ok);
+    EXPECT_EQ(queue.pending("uuid-a").size(), 2u);
+    EXPECT_TRUE(queue.pending("uuid-b").empty());
+    ASSERT_EQ(queue.finish("uuid-a", first.id, false, "No space"), pc_outbox::status_e::ok);
+    EXPECT_EQ(queue.finish("uuid-b", second.id, true, ""), pc_outbox::status_e::not_found);
+  }
+
+  // A new queue reads the same file back.
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  const auto pending = queue.pending("uuid-a");
+  ASSERT_EQ(pending.size(), 1u);
+  EXPECT_EQ(pending[0].id, second.id);
+  const auto all = queue.all();
+  ASSERT_EQ(all.size(), 2u);
+  EXPECT_EQ(all[0].state, "failed");
+  EXPECT_EQ(all[0].message, "No space");
+  EXPECT_EQ(queue.consoles("uuid-a").size(), 2u);
+
+  // A finished item is no longer readable.
+  std::string out;
+  std::uint64_t total = 0;
+  EXPECT_EQ(queue.read("uuid-a", first.id, 0, 1, out, total), pc_outbox::status_e::not_found);
+
+  ASSERT_EQ(queue.remove(second.id), pc_outbox::status_e::ok);
+  EXPECT_EQ(queue.remove(second.id), pc_outbox::status_e::not_found);
+  EXPECT_EQ(queue.all().size(), 1u);
+}
+
+TEST_F(PcOutboxTest, KeepsNewestFinished) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  const auto file = write("g.gba", "x");
+  std::vector<std::string> ids;
+  for (std::size_t i = 0; i < pc_outbox::max_finished + 5; ++i) {
+    pc_outbox::item_t item;
+    ASSERT_EQ(queue.add("uuid-a", file, "gba", item), pc_outbox::status_e::ok);
+    ids.push_back(item.id);
+  }
+  pc_outbox::item_t other;
+  ASSERT_EQ(queue.add("uuid-b", file, "gba", other), pc_outbox::status_e::ok);
+  ASSERT_EQ(queue.finish("uuid-b", other.id, true, ""), pc_outbox::status_e::ok);
+  for (const auto &id : ids) {
+    ASSERT_EQ(queue.finish("uuid-a", id, true, ""), pc_outbox::status_e::ok);
+  }
+  const auto all = queue.all();
+  EXPECT_EQ(all.size(), pc_outbox::max_finished + 1);
+  // The oldest of uuid-a went; uuid-b's item stayed.
+  EXPECT_TRUE(std::ranges::none_of(all, [&](const auto &item) {
+    return item.id == ids[0];
+  }));
+  EXPECT_TRUE(std::ranges::any_of(all, [&](const auto &item) {
+    return item.id == other.id;
+  }));
+}
