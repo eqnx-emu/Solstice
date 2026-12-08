@@ -107,8 +107,9 @@ To keep local builds short:
 
 * Install ccache (`pacman -S mingw-w64-ucrt-x86_64-ccache`). CMake uses it, or sccache, automatically when it is on
   the `PATH`. Turn that off with `-DSUNSHINE_USE_COMPILER_CACHE=OFF`.
-* The standard library and Boost.Log headers are precompiled by default. Turn that off with
-  `-DSUNSHINE_USE_PRECOMPILED_HEADERS=OFF`.
+* Without a compiler cache, the standard library and Boost.Log headers are precompiled. With one, they are not by
+  default, because GCC writes a different precompiled header on every build and the cache would miss every source.
+  Choose with `-DSUNSHINE_USE_PRECOMPILED_HEADERS=ON` or `OFF`.
 * Boost comes from MSYS2 (`mingw-w64-ucrt-x86_64-boost`, 1.89 or newer). Without it, CMake downloads and builds Boost
   from source, which takes much longer.
 * `test_sunshine` compiles every source again with `SUNSHINE_TESTS`. Build only the app with `ninja -C <build dir>

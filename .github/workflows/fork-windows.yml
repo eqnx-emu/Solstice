@@ -168,9 +168,7 @@ jobs:
           EXTRA_CMAKE_ARGS: ${{ inputs.extra_cmake_args }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-          MSYS2_PATH_TYPE: inherit
-          CCACHE_LOGFILE: ${{ github.workspace }}/ccache-diagnostic.log  # TEMP diagnostic, remove before review
-        run: |
+          MSYS2_PATH_TYPE: inherit        run: |
           set -euo pipefail
           ccache --zero-stats
           cmake \
@@ -187,15 +185,7 @@ jobs:
             -DSUNSHINE_BUNDLE_SUDOVDA=ON \
             ${EXTRA_CMAKE_ARGS}
           ninja -C build
-          ccache --show-stats --verbose
-
-      - name: Upload compiler cache log  # TEMP diagnostic, remove before review
-        if: ${{ always() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: ccache-diagnostic-log
-          path: ccache-diagnostic.log
-          retention-days: 1
+          ccache --show-stats
 
       - name: Save compiler cache
         if: ${{ success() && github.event_name != 'workflow_dispatch' }}
