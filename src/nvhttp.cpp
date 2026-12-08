@@ -2232,29 +2232,25 @@ namespace nvhttp {
    * @brief Answer an outbox request with an XML tree.
    */
   void outbox_reply(const resp_https_t &response, pc_outbox::status_e status, pt::ptree tree = {}) {
-    using enum pc_outbox::status_e;
+    const int xml = pc_outbox::http_status(status);
     auto http = SimpleWeb::StatusCode::server_error_internal_server_error;
-    int xml = 500;
-    switch (status) {
-      case ok:
+    switch (xml) {
+      case 200:
         http = SimpleWeb::StatusCode::success_ok;
-        xml = 200;
         break;
-      case bad_request:
-      case ambiguous:
+      case 400:
         http = SimpleWeb::StatusCode::client_error_bad_request;
-        xml = 400;
         break;
-      case not_found:
+      case 404:
         http = SimpleWeb::StatusCode::client_error_not_found;
-        xml = 404;
         break;
-      case changed:
-      case denied:
+      case 412:
         http = SimpleWeb::StatusCode::client_error_precondition_failed;
-        xml = 412;
         break;
-      case io_error:
+      case 503:
+        http = SimpleWeb::StatusCode::server_error_service_unavailable;
+        break;
+      default:
         break;
     }
     tree.put("root.<xmlattr>.status_code", xml);
@@ -2271,7 +2267,9 @@ namespace nvhttp {
    * - GET `outbox`: the items still to send, oldest first; a ROM still being hashed is not listed yet.
    * - GET `outbox/file?id=&offset=`: up to pc_outbox::max_chunk raw bytes of an item's file; the `X-Solstice-Size`
    *   header has the size of the whole file. 412 when the file changed on the disk after it was queued, or the user
-   *   of this PC can no longer read it: for good, that id never reads again; the client ends it as failed.
+   *   of this PC can no longer read it: for good, that id never reads again; the client ends it as failed. 503 when
+   *   nobody is signed in to this PC (it restarted, say): the client tries again later and does not count it as a
+   *   failure. A user switch reads as 412 too: the file is opened as whoever is signed in now.
    * - POST `outbox/done?id=&result=ok|failed&msg=`: how an item ended; it leaves the client's queue.
    * - POST `outbox/consoles`: the client's consoles, one per line, `slug<TAB>name<TAB>.ext1,.ext2`.
    */

@@ -190,6 +190,36 @@ TEST_F(PcOutboxTest, ChangedFileIsRefused) {
   EXPECT_EQ(queue.read("uuid-a", item.id, 0, 4, out, total), pc_outbox::status_e::changed);
 }
 
+// After a restart nobody may be signed in yet: the client is told to wait (503), not that the file failed.
+TEST_F(PcOutboxTest, NobodySignedInIsBusyNotAFailure) {
+  pc_outbox::queue_t queue(dir / "outbox.json");
+  pc_outbox::item_t item;
+  ASSERT_EQ(queue.add("uuid-a", write("g.gba", "0123456789"), "gba", item), pc_outbox::status_e::ok);
+  queue.wait_prepared();
+  std::string out;
+  std::uint64_t total = 0;
+  pc_outbox::pretend_signed_out(true);
+  const auto status = queue.read("uuid-a", item.id, 0, 4, out, total);
+  pc_outbox::pretend_signed_out(false);
+  EXPECT_EQ(status, pc_outbox::status_e::busy);
+  EXPECT_EQ(pc_outbox::http_status(status), 503);
+  // Signed in again: the same id reads.
+  ASSERT_EQ(queue.read("uuid-a", item.id, 0, 4, out, total), pc_outbox::status_e::ok);
+  EXPECT_EQ(out, "0123");
+}
+
+TEST(PcOutboxNames, HttpStatuses) {
+  using enum pc_outbox::status_e;
+  EXPECT_EQ(pc_outbox::http_status(ok), 200);
+  EXPECT_EQ(pc_outbox::http_status(bad_request), 400);
+  EXPECT_EQ(pc_outbox::http_status(ambiguous), 400);
+  EXPECT_EQ(pc_outbox::http_status(not_found), 404);
+  EXPECT_EQ(pc_outbox::http_status(changed), 412);
+  EXPECT_EQ(pc_outbox::http_status(denied), 412);
+  EXPECT_EQ(pc_outbox::http_status(busy), 503);
+  EXPECT_EQ(pc_outbox::http_status(io_error), 500);
+}
+
 TEST_F(PcOutboxTest, FinishAndPersist) {
   pc_outbox::item_t first;
   pc_outbox::item_t second;

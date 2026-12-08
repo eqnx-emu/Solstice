@@ -76,7 +76,12 @@ namespace pc_outbox {
      * Runs `work` with the rights of the user signed in to this PC, when the service runs as SYSTEM; as this
      * process otherwise. False when nobody is signed in, or the impersonation failed: `work` did not run then.
      */
+    std::atomic<bool> signed_out_for_tests {false};
+
     bool as_user(const std::function<void()> &work) {
+      if (signed_out_for_tests) {
+        return false;
+      }
 #ifdef _WIN32
       if (platf::is_running_as_system()) {
         HANDLE token = platf::retrieve_users_token(false);
@@ -177,6 +182,30 @@ namespace pc_outbox {
       return item;
     }
   }  // namespace
+
+  int http_status(status_e status) {
+    switch (status) {
+      case status_e::ok:
+        return 200;
+      case status_e::bad_request:
+      case status_e::ambiguous:
+        return 400;
+      case status_e::not_found:
+        return 404;
+      case status_e::changed:
+      case status_e::denied:
+        return 412;
+      case status_e::busy:
+        return 503;
+      case status_e::io_error:
+        break;
+    }
+    return 500;
+  }
+
+  void pretend_signed_out(bool signed_out) {
+    signed_out_for_tests = signed_out;
+  }
 
   bool local_path(const fs::path &file) {
     const auto text = path_utf8(file);
@@ -507,8 +536,8 @@ namespace pc_outbox {
         status = status_e::io_error;
       }
     });
-    // Nobody signed in: the client tries again later.
-    return ran ? status : status_e::io_error;
+    // Nobody signed in (the PC restarted, say): not the file's fault, the client tries again later.
+    return ran ? status : status_e::busy;
   }
 
   status_e queue_t::finish(const std::string &client, const std::string &id, bool ok, const std::string &message) {

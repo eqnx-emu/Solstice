@@ -84,6 +84,7 @@ curl -u user:pass -H "X-CSRF-Token: your_token_here" \
 
 @note A file changed on this PC after it was queued is refused by the Switch for good: `GET /solstice/outbox/file`
 answers 412 for that id, the client ends the item as `failed`, and the file has to be queued again under a new id.
+While nobody is signed in to this PC (after a restart, say) it answers 503 instead: the client tries again later.
 
 ## GET /api/config
 @copydoc confighttp::getConfig()

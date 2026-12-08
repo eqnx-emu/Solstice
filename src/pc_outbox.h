@@ -43,6 +43,7 @@ namespace pc_outbox {
     changed,  ///< The file changed on the disk after it was queued.
     ambiguous,  ///< The console can't be told from the file's extension: the user has to pick it.
     denied,  ///< The user signed in to this PC can't read the file, or nobody is signed in.
+    busy,  ///< Nobody is signed in to this PC right now: try again later.
     io_error  ///< The disk refused a read or a write.
   };
 
@@ -78,6 +79,17 @@ namespace pc_outbox {
    * @details Refuses device paths (`\\?\`, `\\.\`) and network shares (`\\server\`, `//server/`).
    */
   bool local_path(const std::filesystem::path &file);
+
+  /**
+   * @brief The HTTP status the client gets for `status`: 200, 400, 404, 412 (changed or denied, for good), 503
+   * (busy: nobody signed in, try later) or 500.
+   */
+  int http_status(status_e status);
+
+  /**
+   * @brief Tests only: act as if nobody were signed in to this PC, as a service running as SYSTEM sees it.
+   */
+  void pretend_signed_out(bool signed_out);
 
   /**
    * @brief Whether a file name is a package the client installs: `.nsp` or `.nsz`.
@@ -135,6 +147,7 @@ namespace pc_outbox {
      * @brief Read up to `max` bytes of an item's file at `offset`.
      *
      * @param total Size of the whole file.
+     * @return busy when nobody is signed in to this PC; changed when the file changed or the user can't read it.
      */
     status_e read(const std::string &client, const std::string &id, std::uint64_t offset, std::size_t max, std::string &out, std::uint64_t &total);
 
