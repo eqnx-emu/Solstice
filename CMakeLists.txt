@@ -68,6 +68,7 @@ include(${CMAKE_MODULE_PATH}/prep/build_version.cmake)
 # cmake build flags
 include(${CMAKE_MODULE_PATH}/prep/options.cmake)
 include(${CMAKE_MODULE_PATH}/prep/static_qt.cmake)
+include(${CMAKE_MODULE_PATH}/prep/build_speed.cmake)  # fork: compiler cache and precompiled headers
 
 # initial prep
 include(${CMAKE_MODULE_PATH}/prep/init.cmake)
